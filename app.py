@@ -4,6 +4,7 @@ import json
 import os
 import re
 import time
+import secrets
 from pathlib import Path
 from contextlib import suppress
 from aiohttp import web
@@ -23,7 +24,7 @@ TOKEN_FILE=ROOT.parent/"twine-token.txt"
 
 
 def get_token():
-    return os.getenv("TWINE_TOKEN","").strip() or (TOKEN_FILE.read_text("utf8").strip() if TOKEN_FILE.exists() else "")
+    return os.getenv("TWINE_TOKEN","").strip() or (TOKEN_FILE.read_text("utf-8-sig").strip() if TOKEN_FILE.exists() else "")
 
 
 def verify(token, data):
@@ -42,7 +43,7 @@ def routes(shop, runtime):
         return web.FileResponse(DIST/"index.html",headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer"})
 
     async def health(request):
-        return web.json_response({"store":True,"bot":bool(runtime.get("bot"))})
+        return web.json_response({"store":True,"bot":bool(runtime.get("bot")),"instance":runtime.get("instance")},headers={"Cache-Control":"no-store"})
 
     async def api(request):
         def answer(data, status=200):
@@ -181,7 +182,7 @@ async def workers(app):
 if __name__=="__main__":
     os.umask(0o077)
     shop=Shop(ROOT/"twine.sqlite3",OWNER)
-    runtime={"url":URL}
+    runtime={"url":URL,"instance":secrets.token_hex(12)}
     app=routes(shop,runtime)
     app.cleanup_ctx.append(workers)
     print("Twine Shop: web ready; owner configured:",bool(OWNER),"token provided:",bool(get_token()),flush=True)

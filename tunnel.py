@@ -8,6 +8,32 @@ SOURCE="https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cl
 SHA="758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2"
 
 
+async def check_public(url,runtime):
+    async with ClientSession(timeout=ClientTimeout(total=10)) as client:
+        failures=0
+        while True:
+            try:
+                async with client.get(url+"/health",allow_redirects=False) as response:
+                    response.raise_for_status()
+                    data=await response.json()
+                    if data.get("instance")!=runtime["instance"]:
+                        raise ValueError("unexpected service")
+                if runtime.get("url")!=url:
+                    print("Twine Shop: public HTTPS verified",url,flush=True)
+                runtime["url"]=url
+                failures=0
+                await asyncio.sleep(90)
+            except Exception as exc:
+                failures+=1
+                if failures>=2:
+                    runtime["url"]=""
+                if failures in (1,4,10):
+                    print("Twine HTTPS:",type(exc).__name__,getattr(exc,"status",""),flush=True)
+                if failures>=12:
+                    raise
+                await asyncio.sleep(10)
+
+
 async def tunnel(root,port,runtime):
     binary=root/"cloudflared"
     if not binary.is_file() or hashlib.sha256(binary.read_bytes()).hexdigest()!=SHA:
@@ -27,16 +53,29 @@ async def tunnel(root,port,runtime):
     process=await asyncio.create_subprocess_exec(str(binary),"tunnel","--no-autoupdate","--protocol","http2","--url",
         f"http://127.0.0.1:{port}",stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.STDOUT,
         env={k:os.environ[k] for k in ("PATH","HOME","TMPDIR") if k in os.environ})
+    probe=None
     try:
-        async for line in process.stdout:
+        while True:
+            try:
+                line=await asyncio.wait_for(process.stdout.readline(),15)
+            except asyncio.TimeoutError:
+                if probe and probe.done():
+                    await probe
+                continue
+            if not line:
+                break
+            if probe and probe.done():
+                await probe
             found=re.search(rb"https://[a-z0-9-]+[.]trycloudflare[.]com",line)
-            if found:
-                runtime["url"]=found[0].decode()
-                print("Twine Shop:",runtime["url"],flush=True)
+            if found and probe is None:
+                probe=asyncio.create_task(check_public(found[0].decode(),runtime))
             elif b"Registered tunnel connection" in line:
                 print("Twine Shop: tunnel connected",flush=True)
         await process.wait()
     finally:
+        if probe:
+            probe.cancel()
+            await asyncio.gather(probe,return_exceptions=True)
         runtime["url"]=""
         if process.returncode is None:
             process.terminate()
