@@ -1,0 +1,869 @@
+import React, { useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  LayoutGrid,
+  Heart,
+  ShoppingBag,
+  UserRound,
+  Plus,
+  ArrowUpRight,
+  ArrowRight,
+  Search,
+  SlidersHorizontal,
+  Send,
+  Gamepad2,
+  Crown,
+  Gift,
+  Palette,
+  X,
+  Check,
+  ChevronRight,
+  ShieldCheck,
+  Headphones,
+  Ticket,
+  Wallet,
+  Copy,
+  ArrowLeft,
+  PackageOpen,
+  Pencil,
+  Sun,
+  Moon,
+  Sparkles,
+} from "lucide-react";
+import "@fontsource-variable/manrope";
+import "./style.css";
+import gift from "./gift.png";
+import { Art, Star, styles } from "./art";
+import { categories, initial, demo } from "./store";
+
+const nav = [
+  ["Каталог", LayoutGrid],
+  ["Избранное", Heart],
+  ["Покупки", ShoppingBag],
+  ["Профиль", UserRound],
+];
+const cats = [LayoutGrid, Send, Gamepad2, Crown, Gift];
+const sorts = [
+  "По умолчанию",
+  "Сначала дешевле",
+  "Сначала дороже",
+  "По названию",
+];
+const themes = [
+  ["night", "Полночь", Moon],
+  ["light", "Дневная", Sun],
+  ["iris", "Ирис", Sparkles],
+];
+const fmt = (n) => n.toLocaleString("ru-RU");
+const stamp = (t) =>
+  new Date(t).toLocaleString("ru", { dateStyle: "short", timeStyle: "short" });
+const titles = {
+  wallet: "Пополнить баланс",
+  style: "Оформление",
+  refer: "Пригласить друзей",
+  sort: "Сортировка",
+  buy: "Оформление",
+  done: "Покупка в демо",
+  promo: "Промокод",
+  support: "Поддержка",
+  admin: "Управление",
+  edit: "Карточка товара",
+  codes: "Промокоды",
+  log: "Пополнения",
+  ticket: "Обращения",
+  adminOrders: "Заказы",
+};
+function Row({ icon: Icon, label, detail, onClick, children }) {
+  return (
+    <button className="row" onClick={onClick}>
+      {Icon && <Icon size={21} />}
+      <span>
+        {label}
+        {detail && <small>{detail}</small>}
+      </span>
+      {children}
+      <ChevronRight size={18} />
+    </button>
+  );
+}
+function Money({ value }) {
+  return (
+    <span className="money">
+      <Star />
+      {fmt(value)}
+    </span>
+  );
+}
+function App() {
+  const [s, set] = useState(initial);
+  const [theme, paint] = useState(() => {
+    try {
+      return localStorage.getItem("theme") || "night";
+    } catch {
+      return "night";
+    }
+  });
+  const [page, go] = useState(0),
+    [cat, filter] = useState(0),
+    [query, search] = useState(""),
+    [sort, order] = useState(0);
+  const [stack, stackSet] = useState([]),
+    modal = stack.at(-1),
+    dialog = useRef();
+  const [item, pick] = useState({}),
+    [amount, sum] = useState("50"),
+    [code, type] = useState(""),
+    [recipient, to] = useState("");
+  const [notice, say] = useState(""),
+    timer = useRef(),
+    [msg, write] = useState("");
+  const open = (m) => stackSet((a) => [...a, m]),
+    back = () => stackSet((a) => a.slice(0, -1)),
+    close = () => stackSet([]);
+  function toast(t) {
+    clearTimeout(timer.current);
+    say(t);
+    timer.current = setTimeout(() => say(""), 2800);
+  }
+  function visit(i) {
+    go(i);
+    filter(0);
+    search("");
+    close();
+    window.scrollTo(0, 0);
+  }
+  function wallet(n = 50) {
+    sum(String(Math.max(n, 50)));
+    open("wallet");
+  }
+  function run(action, data, after) {
+    try {
+      const next = demo(s, action, data);
+      set(next);
+      after?.(next);
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+  useEffect(() => {
+    if (modal) {
+      dialog.current.showModal();
+      dialog.current.scrollTop = 0;
+      document.body.style.overflow = "hidden";
+    } else {
+      dialog.current.close();
+      document.body.style.overflow = "";
+    }
+  }, [modal]);
+  useEffect(() => {
+    const t = window.Telegram?.WebApp;
+    t?.ready();
+    t?.expand();
+    const b = t?.BackButton;
+    if (!b) return;
+    const handler = () => (modal ? back() : visit(0));
+    if (page || modal) b.show();
+    else b.hide();
+    b.onClick(handler);
+    return () => b.offClick(handler);
+  }, [page, modal]);
+  const products = s.products.filter(
+    (p) =>
+      p.active &&
+      (page !== 1 || s.favorites.includes(p.id)) &&
+      (!cat || p.cat === cat) &&
+      (p.title + " " + p.desc)
+        .toLowerCase()
+        .includes(query.trim().toLowerCase()),
+  );
+  if (sort)
+    products.sort((a, b) =>
+      sort === 3
+        ? a.title.localeCompare(b.title, "ru")
+        : (a.price - b.price) * (sort === 1 ? 1 : -1),
+    );
+  const balance = (
+    <button
+      className="balance"
+      aria-label="Пополнить баланс"
+      onClick={() => wallet()}
+    >
+      <Money value={s.balance} />
+      <Plus size={19} />
+    </button>
+  );
+  const avatar = (
+    <button
+      className="avatar"
+      aria-label="Личный кабинет"
+      onClick={() => visit(3)}
+    >
+      {s.name[0]}
+    </button>
+  );
+  const themeButton = (
+    <button
+      className="icon"
+      aria-label="Оформление"
+      onClick={() => open("style")}
+    >
+      <Palette size={21} />
+    </button>
+  );
+  const brand = (
+    <button className="logo" onClick={() => visit(0)}>
+      <svg width="40" height="36" viewBox="0 0 42 36" aria-hidden="true">
+        <path fill="currentColor" d="M5 4H24L21 12H16L10 32H1L8 12H2Z" />
+        <path fill="#558bff" d="M26 4H42L39 12H34L27 32H18L25 12H23Z" />
+      </svg>
+      Twine Shop
+    </button>
+  );
+  const invite = "Twine Shop · Пригласительный код TW-" + s.id;
+  const copy = async (value) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      toast("Скопировано");
+    } catch {
+      toast("Выделите текст и скопируйте вручную");
+    }
+  };
+  const empty = (title, text) => (
+    <div className="empty">
+      <PackageOpen />
+      <h3>{title}</h3>
+      <p>{text}</p>
+      <button className="primary" onClick={() => visit(0)}>
+        Все товары
+      </button>
+    </div>
+  );
+  const records = s.orders.map((o) => (
+    <div className="record" key={o.number}>
+      <Art kind={o.kind} />
+      <div>
+        <b>{o.title}</b>
+        <small>
+          {o.desc} · №{o.number}
+        </small>
+        <small>{stamp(o.time)} · Демо</small>
+        {o.recipient && <small>{o.recipient}</small>}
+      </div>
+      <Money value={o.price} />
+    </div>
+  ));
+  const edit = (k) => (e) => pick({ ...item, [k]: e.target.value });
+  const promoInput = (
+    <label>
+      Код
+      <input
+        value={code}
+        onChange={(e) => type(e.target.value.toUpperCase().trim())}
+        placeholder="TWINEE"
+        maxLength="20"
+      />
+    </label>
+  );
+  const toastEl = notice && (
+    <div role="status" className="toast">
+      {notice}
+    </div>
+  );
+  return (
+    <div className="app" data-theme={theme}>
+      <header>
+        <div className="wrap bar">
+          {brand}
+          <nav>
+            {nav.map(([title, I], i) => (
+              <button
+                key={title}
+                aria-current={page === i ? "page" : undefined}
+                onClick={() => visit(i)}
+              >
+                <I size={19} />
+                {title}
+              </button>
+            ))}
+          </nav>
+          <div className="actions">
+            {themeButton}
+            {balance}
+            {avatar}
+          </div>
+        </div>
+      </header>
+      <main className="wrap">
+        {page === 0 && (
+          <section className="hero">
+            <img src={gift} alt="" />
+            <div>
+              <h1>Приглашай друзей</h1>
+              <p>
+                Получай <b>5%</b> от их покупок на баланс
+              </p>
+              <button onClick={() => open("refer")}>
+                Пригласить <ArrowUpRight size={18} />
+              </button>
+            </div>
+          </section>
+        )}
+        <div className="heading">
+          <h2>{nav[page][0]}</h2>
+          {page < 2 && (
+            <div className="tools">
+              <div className="search">
+                <Search size={19} />
+                <input
+                  aria-label="Поиск"
+                  placeholder="Поиск товаров"
+                  value={query}
+                  onChange={(e) => search(e.target.value)}
+                />
+                {query && (
+                  <button aria-label="Очистить" onClick={() => search("")}>
+                    <X size={17} />
+                  </button>
+                )}
+              </div>
+              <button
+                aria-label="Сортировка"
+                className={"icon " + (sort ? "selected" : "")}
+                onClick={() => open("sort")}
+              >
+                <SlidersHorizontal size={19} />
+              </button>
+            </div>
+          )}
+        </div>
+        {page < 2 && (
+          <>
+            <div className="cats">
+              {categories.map((c, i) => {
+                const I = cats[i];
+                return (
+                  <button
+                    key={c}
+                    aria-pressed={i === cat}
+                    onClick={() => filter(i)}
+                  >
+                    <I size={17} />
+                    {c}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="grid">
+              {products.map((p) => {
+                const fav = s.favorites.includes(p.id);
+                return (
+                  <article key={p.id}>
+                    <button
+                      className="product"
+                      onClick={() => {
+                        pick(p);
+                        to("");
+                        open("buy");
+                      }}
+                    >
+                      <Art kind={p.kind} />
+                      <div className="info">
+                        <h3>{p.title}</h3>
+                        <small>{p.desc}</small>
+                        <div className="price">
+                          <Money value={p.price} />
+                          <span>
+                            <ArrowRight size={19} />
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+                    <button
+                      className="like"
+                      aria-label={
+                        (fav ? "Убрать из избранного " : "В избранное ") +
+                        p.title
+                      }
+                      aria-pressed={fav}
+                      onClick={() => run("favorite", p)}
+                    >
+                      <Heart size={19} fill={fav ? "currentColor" : "none"} />
+                    </button>
+                  </article>
+                );
+              })}
+            </div>
+            {!products.length &&
+              (page === 1 && !s.favorites.length
+                ? empty(
+                    "В избранном пока пусто",
+                    "Нажми на сердечко на карточке товара.",
+                  )
+                : empty(
+                    "Ничего не найдено",
+                    "Попробуй другой запрос или категорию.",
+                  ))}
+          </>
+        )}
+        {page === 2 &&
+          (records.length ? (
+            <div className="panel">{records}</div>
+          ) : (
+            empty("Здесь будут твои покупки", "Выбери первый товар в каталоге.")
+          ))}
+        {page === 3 && (
+          <div className="profile">
+            <section className="panel">
+              <div className="person">
+                {avatar}
+                <div>
+                  <h3>{s.name}</h3>
+                  <small>Демо-профиль · ID {s.id}</small>
+                </div>
+              </div>
+              <div className="summary">
+                Баланс магазина
+                <Money value={s.balance} />
+                <button className="primary" onClick={() => wallet()}>
+                  <Plus size={19} />
+                  Пополнить
+                </button>
+              </div>
+              <Row
+                label="История пополнений"
+                icon={Wallet}
+                onClick={() => open("log")}
+              />
+            </section>
+            <section className="panel">
+              {[
+                [ShoppingBag, "Мои покупки", () => visit(2)],
+                [
+                  Ticket,
+                  "Промокод",
+                  () => {
+                    type("");
+                    open("promo");
+                  },
+                ],
+                [Gift, "Пригласить друзей", () => open("refer")],
+                [Palette, "Оформление", () => open("style")],
+                [Headphones, "Поддержка", () => open("support")],
+                [ShieldCheck, "Админ-панель", () => open("admin")],
+              ].map(([icon, label, onClick]) => (
+                <Row key={label} {...{ icon, label, onClick }} />
+              ))}
+            </section>
+          </div>
+        )}
+        <footer>
+          Twine Shop · Демо-режим
+          <button onClick={() => open("support")}>
+            <Headphones size={17} />
+            Поддержка
+          </button>
+        </footer>
+      </main>
+      <dialog
+        ref={dialog}
+        onCancel={(e) => {
+          e.preventDefault();
+          back();
+        }}
+        onClick={(e) => {
+          if (e.target === dialog.current) close();
+        }}
+      >
+        <div className="content">
+          <div className="title">
+            {stack.length > 1 && (
+              <button aria-label="Назад" onClick={back}>
+                <ArrowLeft />
+              </button>
+            )}
+            <h3>{titles[modal]}</h3>
+            <button aria-label="Закрыть" onClick={close}>
+              <X size={22} />
+            </button>
+          </div>
+          {modal === "style" &&
+            themes.map(([id, label, icon]) => (
+              <Row
+                key={id}
+                {...{ label, icon }}
+                onClick={() => {
+                  paint(id);
+                  try {
+                    localStorage.setItem("theme", id);
+                  } catch {}
+                  back();
+                }}
+              >
+                {id === theme && <Check />}
+              </Row>
+            ))}
+          {modal === "sort" &&
+            sorts.map((label, i) => (
+              <Row
+                key={label}
+                label={label}
+                onClick={() => {
+                  order(i);
+                  back();
+                }}
+              >
+                {i === sort && <Check />}
+              </Row>
+            ))}
+          {modal === "refer" && (
+            <>
+              <div className="gift">
+                <img src={gift} alt="" />
+              </div>
+              <h3>5% от покупок друзей</h3>
+              <p>
+                Бонус зачисляется на баланс магазина. В демо можно скопировать
+                пример приглашения. Регистрация и начисления отключены.
+              </p>
+              <div className="ref">{invite}</div>
+              <button className="primary" onClick={() => copy(invite)}>
+                <Copy size={18} />
+                Скопировать
+              </button>
+            </>
+          )}
+          {modal === "wallet" && (
+            <>
+              <p>
+                Пополнение от 50 Telegram Stars. В демо используются только
+                тестовые звёзды.
+              </p>
+              <div className="quick">
+                {[50, 100, 500, 1000].map((n) => (
+                  <button
+                    key={n}
+                    aria-pressed={+amount === n}
+                    onClick={() => sum(String(n))}
+                  >
+                    {n}
+                  </button>
+                ))}
+              </div>
+              <label>
+                Количество звёзд
+                <input
+                  type="number"
+                  step="1"
+                  min="50"
+                  max="1000000"
+                  inputMode="numeric"
+                  value={amount}
+                  onChange={(e) => sum(e.target.value)}
+                />
+              </label>
+              <button
+                className="primary"
+                disabled={
+                  +amount < 50 ||
+                  !Number.isInteger(+amount) ||
+                  +amount > 1000000
+                }
+                onClick={() =>
+                  run("topup", { amount: +amount }, () => {
+                    back();
+                    toast("Зачислено " + amount + " тестовых ⭐");
+                  })
+                }
+              >
+                Пополнить на <Money value={+amount || 0} />
+              </button>
+            </>
+          )}
+          {modal === "buy" && (
+            <>
+              <Art kind={item.kind} />
+              <h3>{item.title}</h3>
+              <p>{item.desc}</p>
+              {item.cat !== 4 && (
+                <label>
+                  Получатель
+                  <input
+                    maxLength="64"
+                    placeholder={item.cat === 1 ? "@username" : "Ник или ID"}
+                    value={recipient}
+                    onChange={(e) => to(e.target.value)}
+                  />
+                </label>
+              )}
+              <div className="line">
+                Стоимость
+                <Money value={item.price} />
+              </div>
+              <div className="line">
+                На балансе
+                <Money value={s.balance} />
+              </div>
+              <small>
+                Демо-покупка без выдачи товара. Используй вымышленные данные.
+              </small>
+              {s.balance < item.price ? (
+                <button
+                  className="primary"
+                  onClick={() => wallet(item.price - s.balance)}
+                >
+                  Пополнить баланс <ArrowRight size={18} />
+                </button>
+              ) : (
+                <button
+                  className="primary"
+                  disabled={item.cat !== 4 && !recipient.trim()}
+                  onClick={() =>
+                    run("buy", { ...item, recipient }, () => stackSet(["done"]))
+                  }
+                >
+                  Купить за <Money value={item.price} />
+                </button>
+              )}
+            </>
+          )}
+          {modal === "done" && (
+            <>
+              <Check className="success" />
+              <h3>Заказ №{s.orders[0].number} оформлен</h3>
+              <p>Тестовая покупка сохранена в истории.</p>
+              <button className="primary" onClick={() => visit(2)}>
+                Мои покупки
+              </button>
+            </>
+          )}
+          {modal === "promo" && (
+            <>
+              {promoInput}
+              <p>Тестовый код TWINEE добавляет 50 ⭐ один раз.</p>
+              <button
+                className="primary"
+                onClick={() =>
+                  run("redeem", { code }, () => {
+                    back();
+                    toast("Промокод применён");
+                  })
+                }
+              >
+                Активировать
+              </button>
+            </>
+          )}
+          {modal === "log" &&
+            (s.payments.length ? (
+              s.payments.map((t, i) => (
+                <div key={i} className="line">
+                  <div>
+                    {t.label}
+                    <small>{stamp(t.time)}</small>
+                  </div>
+                  <Money value={t.amount} />
+                </div>
+              ))
+            ) : (
+              <p>Пополнений пока нет</p>
+            ))}
+          {modal === "support" && (
+            <>
+              <p>
+                Демо-обращение появится в локальной админ-панели. Не указывай
+                пароли и платёжные данные.
+              </p>
+              <textarea
+                value={msg}
+                onChange={(e) => write(e.target.value)}
+                placeholder="Опиши вопрос"
+                maxLength="800"
+              />
+              <button
+                className="primary"
+                disabled={!msg.trim()}
+                onClick={() =>
+                  run("ticket", { msg }, () => {
+                    write("");
+                    back();
+                    toast("Обращение сохранено в демо");
+                  })
+                }
+              >
+                Создать обращение
+              </button>
+            </>
+          )}
+          {modal === "admin" && (
+            <>
+              <small>Демо · Изменения видны только в этом браузере</small>
+              <Row
+                label="Заказы"
+                icon={ShoppingBag}
+                onClick={() => open("adminOrders")}
+              />
+              <Row
+                label="Промокоды"
+                icon={Ticket}
+                onClick={() => {
+                  type("");
+                  sum("50");
+                  open("codes");
+                }}
+              />
+              <Row
+                label="Обращения"
+                icon={Headphones}
+                onClick={() => open("ticket")}
+              />
+              <button
+                className="primary"
+                onClick={() => {
+                  pick({
+                    title: "",
+                    desc: "",
+                    price: 50,
+                    cat: 1,
+                    kind: "telegram",
+                    active: true,
+                  });
+                  open("edit");
+                }}
+              >
+                <Plus />
+                Добавить товар
+              </button>
+              {s.products.map((p) => (
+                <Row
+                  key={p.id}
+                  icon={Pencil}
+                  label={p.title}
+                  detail={p.desc + (p.active ? "" : " · Скрыт")}
+                  onClick={() => {
+                    pick(p);
+                    open("edit");
+                  }}
+                >
+                  <Money value={p.price} />
+                </Row>
+              ))}
+            </>
+          )}
+          {modal === "ticket" &&
+            (s.tickets?.length ? (
+              s.tickets.map((t, i) => <p key={i}>{t}</p>)
+            ) : (
+              <p>Нет обращений</p>
+            ))}
+          {modal === "adminOrders" &&
+            (records.length ? records : <p>Заказов пока нет</p>)}
+          {modal === "codes" && (
+            <>
+              {promoInput}
+              <label>
+                Бонус в звёздах
+                <input
+                  type="number"
+                  value={amount}
+                  onChange={(e) => sum(e.target.value)}
+                />
+              </label>
+              <button
+                className="primary"
+                onClick={() =>
+                  run("code", { code, amount: +amount }, () => {
+                    type("");
+                    toast("Код добавлен");
+                  })
+                }
+              >
+                Создать код
+              </button>
+              {Object.entries(s.codes).map(([k, v]) => (
+                <div className="line" key={k}>
+                  {k}
+                  <Money value={v} />
+                </div>
+              ))}
+            </>
+          )}
+          {modal === "edit" && (
+            <>
+              <Art kind={item.kind} />
+              <label>
+                Название
+                <input
+                  value={item.title}
+                  maxLength="50"
+                  onChange={edit("title")}
+                />
+              </label>
+              <label>
+                Номинал или срок
+                <input
+                  value={item.desc}
+                  maxLength="80"
+                  onChange={edit("desc")}
+                />
+              </label>
+              <label>
+                Категория
+                <select value={item.cat} onChange={edit("cat")}>
+                  {categories.slice(1).map((c, i) => (
+                    <option key={i} value={i + 1}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Обложка
+                <select value={item.kind} onChange={edit("kind")}>
+                  {Object.entries(styles).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v[3]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Цена в звёздах
+                <input
+                  type="number"
+                  value={item.price}
+                  onChange={edit("price")}
+                />
+              </label>
+              <label className="line">
+                В каталоге
+                <input
+                  type="checkbox"
+                  checked={item.active}
+                  onChange={(e) => pick({ ...item, active: e.target.checked })}
+                />
+              </label>
+              <button
+                className="primary"
+                onClick={() =>
+                  run(
+                    "save",
+                    { ...item, cat: +item.cat, price: +item.price },
+                    () => {
+                      back();
+                      toast("Сохранено");
+                    },
+                  )
+                }
+              >
+                Сохранить
+              </button>
+            </>
+          )}
+          {modal && toastEl}
+        </div>
+      </dialog>
+      {!modal && toastEl}
+    </div>
+  );
+}
+createRoot(document.getElementById("root")).render(<App />);

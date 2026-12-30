@@ -1,0 +1,22 @@
+{
+  "name": "twine-shop",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite",
+    "standalone": "vite build --mode standalone && python standalone.py"
+  },
+  "keywords": [],
+  "author": "",
+  "type": "module",
+  "dependencies": {
+    "@fontsource-variable/manrope": "5.2.5",
+    "lucide-react": "0.468.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "simple-icons": "14.15.0",
+    "vite": "5.4.21"
+  },
+  "private": true
+}
