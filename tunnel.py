@@ -2,14 +2,39 @@ import asyncio
 import hashlib
 import re
 import os
-from aiohttp import ClientSession,ClientTimeout
+import socket
+from ipaddress import ip_address
+from aiohttp import ClientSession,ClientTimeout,TCPConnector
+from aiohttp.resolver import ThreadedResolver
 
 SOURCE="https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-linux-amd64"
 SHA="758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2"
 
 
+class TunnelResolver(ThreadedResolver):
+    """Resolve only this public Quick Tunnel; certificate validation stays enabled."""
+    async def resolve(self,host,port=0,family=socket.AF_INET):
+        try:
+            return await super().resolve(host,port,family)
+        except OSError:
+            if not re.fullmatch(r"[a-z0-9-]+[.]trycloudflare[.]com",host):
+                raise
+        async with ClientSession(timeout=ClientTimeout(total=6)) as dns:
+            async with dns.get("https://dns.google/resolve",params={"name":host,"type":"A"}) as reply:
+                reply.raise_for_status()
+                answers=(await reply.json(content_type=None)).get("Answer",[])
+        records=[dict(hostname=host,host=a["data"],port=port,family=socket.AF_INET,
+                      proto=socket.IPPROTO_TCP,flags=socket.AI_NUMERICHOST)
+                 for a in answers if a.get("type")==1 and a["name"].rstrip(".")==host and ip_address(a["data"]).is_global]
+        if not records:
+            raise OSError("Quick Tunnel DNS pending")
+        return records
+
+
 async def check_public(url,runtime):
-    async with ClientSession(timeout=ClientTimeout(total=10)) as client:
+    print("Twine Shop: checking",url,flush=True)
+    connector=TCPConnector(resolver=TunnelResolver(),ttl_dns_cache=30)
+    async with ClientSession(timeout=ClientTimeout(total=20),connector=connector) as client:
         failures=0
         while True:
             try:
@@ -27,9 +52,9 @@ async def check_public(url,runtime):
                 failures+=1
                 if failures>=2:
                     runtime["url"]=""
-                if failures in (1,4,10):
+                if failures in (1,4,10,20,40):
                     print("Twine HTTPS:",type(exc).__name__,getattr(exc,"status",""),flush=True)
-                if failures>=12:
+                if failures>=60:
                     raise
                 await asyncio.sleep(10)
 
