@@ -1,0 +1,181 @@
+import re
+import secrets
+import sqlite3
+import time
+
+
+class Invalid(Exception):
+    pass
+
+
+def require(ok, message="Проверь данные"):
+    if not ok:
+        raise Invalid(message)
+
+
+def number(n, low=1, high=1000000):
+    require(type(n) is int and low <= n <= high)
+    return n
+
+
+def text(s, limit, required=True):
+    require(isinstance(s, str) and len(s)<=limit and (not required or s.strip()))
+    return s.strip()
+
+
+def now():
+    return int(time.time()*1000)
+
+
+def connect(path):
+    db = sqlite3.connect(path)
+    db.row_factory = sqlite3.Row
+    db.executescript("""
+    PRAGMA journal_mode=WAL;
+    PRAGMA foreign_keys=ON;
+    CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT, balance INTEGER DEFAULT 0 CHECK(balance>=0), ref INTEGER REFERENCES users(id));
+    CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY, title TEXT, desc TEXT, cat INTEGER, kind TEXT, price INTEGER, active INTEGER, version INTEGER DEFAULT 1, supplier TEXT);
+    CREATE TABLE IF NOT EXISTS favorites(uid INTEGER, id INTEGER REFERENCES products(id),PRIMARY KEY(uid,id));
+    CREATE TABLE IF NOT EXISTS orders(number INTEGER PRIMARY KEY, uid INTEGER, item INTEGER, title TEXT, desc TEXT, kind TEXT, price INTEGER, recipient TEXT, time INTEGER, status TEXT, delivery TEXT DEFAULT '', request TEXT, supplier TEXT, UNIQUE(uid,request));
+    CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY, uid INTEGER, amount INTEGER, label TEXT, time INTEGER);
+    CREATE TABLE IF NOT EXISTS invoices(payload TEXT PRIMARY KEY,uid INTEGER,amount INTEGER,time INTEGER,charge TEXT UNIQUE,checkout TEXT UNIQUE);
+    CREATE TABLE IF NOT EXISTS codes(code TEXT PRIMARY KEY, amount INTEGER, remaining INTEGER, active INTEGER DEFAULT 1);
+    CREATE TABLE IF NOT EXISTS used(code TEXT, uid INTEGER, PRIMARY KEY(code,uid));
+    CREATE TABLE IF NOT EXISTS tickets(id INTEGER PRIMARY KEY, uid INTEGER, msg TEXT, time INTEGER, reply TEXT DEFAULT '');
+    CREATE INDEX IF NOT EXISTS orders_uid ON orders(uid,number);
+    CREATE INDEX IF NOT EXISTS ledger_uid ON ledger(uid,id);
+    """)
+    return db
+
+
+class Shop:
+    def __init__(self, path, owner):
+        self.db = connect(path)
+        self.owner = owner
+
+    def rows(self, query, *args):
+        return [dict(row) for row in self.db.execute(query,args)]
+
+    def one(self, query, *args):
+        return self.db.execute(query,args).fetchone()
+
+    def register(self, uid, name, ref=None):
+        with self.db:
+            if not ref or ref==uid or not self.one("SELECT 1 FROM users WHERE id=?",ref):
+                ref=None
+            self.db.execute("""INSERT INTO users(id,name,ref) VALUES(?,?,?)
+                ON CONFLICT(id) DO UPDATE SET name=excluded.name""",(uid,name,ref))
+
+    def credit(self, uid, amount, label):
+        require(self.db.execute("UPDATE users SET balance=balance+? WHERE id=? AND balance+?>=0",
+                                (amount,uid,amount)).rowcount,"Недостаточно звёзд")
+        self.db.execute("INSERT INTO ledger(uid,amount,label,time) VALUES(?,?,?,?)",(uid,amount,label,now()))
+
+    def checkout(self, uid, payload, currency, amount, checkout_id):
+        if currency!='XTR':
+            return False
+        with self.db:
+            return bool(self.db.execute("""UPDATE invoices SET checkout=? WHERE uid=? AND payload=? AND amount=?
+                AND time>? AND charge IS NULL AND (checkout IS NULL OR checkout=?)""",
+                (checkout_id,uid,payload,amount,now()-900000,checkout_id)).rowcount)
+
+    def paid(self, uid, payload, currency, amount, charge):
+        with self.db:
+            if self.one("SELECT 1 FROM invoices WHERE charge=?",charge):
+                return False
+            require(currency=='XTR' and charge and self.db.execute("""UPDATE invoices SET charge=?
+                WHERE uid=? AND payload=? AND amount=? AND charge IS NULL AND checkout IS NOT NULL""",
+                (charge,uid,payload,amount)).rowcount,"Несоответствие счёта")
+            self.credit(uid,amount,"Telegram Stars")
+            return True
+
+    def state(self, uid):
+        admin=uid==self.owner
+        user=dict(self.one("SELECT id,name,balance FROM users WHERE id=?",uid))
+        state=dict(**user,admin=admin,
+            products=self.rows("SELECT * FROM products ORDER BY id" if admin else
+                "SELECT id,title,desc,cat,kind,price,active,version FROM products WHERE active=1 ORDER BY id"),
+            favorites=[r[0] for r in self.db.execute("SELECT id FROM favorites WHERE uid=?",(uid,))],
+            orders=self.rows("SELECT number,title,desc,kind,price,time,status,recipient,delivery FROM orders WHERE uid=? ORDER BY number DESC",uid),
+            payments=self.rows("SELECT amount,label,time FROM ledger WHERE uid=? AND amount>0 ORDER BY id DESC",uid),
+            tickets=self.rows("SELECT * FROM tickets WHERE uid=? ORDER BY id DESC",uid))
+        if admin:
+            state.update(allOrders=self.rows("SELECT * FROM orders ORDER BY status='pending' DESC,number DESC"),
+                inbox=self.rows("SELECT * FROM tickets ORDER BY reply='' DESC,id DESC"),
+                codes=self.rows("SELECT * FROM codes ORDER BY rowid DESC"),
+                stats=dict(users=self.one("SELECT count(*) FROM users")[0],
+                sales=self.one("SELECT coalesce(sum(price),0) FROM orders WHERE status='done'")[0]))
+        return state
+
+    def action(self, uid, action, p):
+        sql=self.db.execute
+        if action in ('save','code','disable','resolve','reply'):
+            require(uid==self.owner,"Доступ закрыт")
+        with self.db:
+            sql("BEGIN IMMEDIATE")
+            if action=='favorite':
+                i=number(p.get('id'))
+                require(self.one("SELECT 1 FROM products WHERE id=? AND active",i))
+                if not sql("DELETE FROM favorites WHERE uid=? AND id=?",(uid,i)).rowcount:
+                    sql("INSERT INTO favorites VALUES(?,?)",(uid,i))
+            elif action=='save':
+                require(p.get('kind') in ('telegram','premium','steam','stars','roblox','spotify','apple','ps','discord','netflix'))
+                require(p.get('active') in (0,1))
+                args=(text(p.get('title'),50),text(p.get('desc'),80),number(p.get('cat'),1,4),
+                    p['kind'],number(p.get('price')),int(p['active']),text(p.get('supplier',''),100,False))
+                if p.get('id'):
+                    require(sql("""UPDATE products SET title=?,desc=?,cat=?,kind=?,price=?,active=?,supplier=?,
+                        version=version+1 WHERE id=? AND version=?""",(*args,number(p['id']),number(p.get('version')))).rowcount,
+                        "Товар изменился. Обнови каталог")
+                else:
+                    sql("INSERT INTO products(title,desc,cat,kind,price,active,supplier) VALUES(?,?,?,?,?,?,?)",args)
+            elif action=='topup':
+                amount=number(p.get('amount'),50,10000)
+                payload=secrets.token_urlsafe(24)
+                sql("INSERT INTO invoices(payload,uid,amount,time) VALUES(?,?,?,?)",(payload,uid,amount,now()))
+                return payload
+            elif action=='buy':
+                key=text(p.get('request'),80)
+                if self.one("SELECT 1 FROM orders WHERE uid=? AND request=?",uid,key):
+                    return
+                item=self.one("SELECT * FROM products WHERE id=? AND active=1",number(p.get('id')))
+                require(item and item['version']==p.get('version') and item['price']==p.get('price'),"Товар изменился. Обнови каталог")
+                recipient=text(p.get('recipient',''),64,item['cat']!=4)
+                n=sql("""INSERT INTO orders(uid,item,title,desc,kind,price,recipient,time,status,request,supplier)
+                     VALUES(?,?,?,?,?,?,?,?,'pending',?,?)""",
+                     (uid,item['id'],item['title'],item['desc'],item['kind'],item['price'],recipient,now(),key,item['supplier'])).lastrowid
+                self.credit(uid,-item['price'],f"Заказ №{n}")
+            elif action=='resolve':
+                n=number(p.get('number'))
+                order=self.one("SELECT * FROM orders WHERE number=? AND status='pending'",n)
+                require(order,"Заказ уже обработан")
+                status=p.get('status')
+                require(status in ('done','cancelled'))
+                delivery=text(p.get('delivery',''),1500,status=='done')
+                sql("UPDATE orders SET status=?,delivery=? WHERE number=?",(status,delivery,n))
+                if status=='cancelled':
+                    self.credit(order['uid'],order['price'],f"Возврат за заказ №{n}")
+                else:
+                    ref=self.one("SELECT ref FROM users WHERE id=?",order['uid'])[0]
+                    bonus=order['price']//20
+                    if ref and bonus:
+                        self.credit(ref,bonus,"Бонус за приглашение")
+            elif action in ('code','redeem','disable'):
+                code=text(p.get('code'),20).upper()
+                require(re.fullmatch('[A-Z0-9]{3,20}',code),"Проверь код")
+                if action=='code':
+                    require(sql("INSERT OR IGNORE INTO codes(code,amount,remaining) VALUES(?,?,?)",
+                        (code,number(p.get('amount')),number(p.get('limit')))).rowcount,"Код уже существует")
+                elif action=='disable':
+                    sql("UPDATE codes SET active=0 WHERE code=?",(code,))
+                else:
+                    require(sql("UPDATE codes SET remaining=remaining-1 WHERE code=? AND remaining>0 AND active=1",(code,)).rowcount,
+                        "Промокод недействителен")
+                    require(sql("INSERT OR IGNORE INTO used VALUES(?,?)",(code,uid)).rowcount,"Код уже использован")
+                    self.credit(uid,self.one("SELECT amount FROM codes WHERE code=?",code)[0],"Промокод "+code)
+            elif action=='ticket':
+                sql("INSERT INTO tickets(uid,msg,time) VALUES(?,?,?)",(uid,text(p.get('msg'),800),now()))
+            elif action=='reply':
+                require(sql("UPDATE tickets SET reply=? WHERE id=? AND reply=''",(text(p.get('reply'),1000),number(p.get('id')))).rowcount)
+            else:
+                raise Invalid("Неизвестная операция")

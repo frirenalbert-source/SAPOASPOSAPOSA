@@ -34,7 +34,7 @@ import "@fontsource-variable/manrope";
 import "./style.css";
 import gift from "./gift.png";
 import { Art, Star, styles } from "./art";
-import { categories, initial, demo } from "./store";
+import { categories, request } from "./store";
 
 const nav = [
   ["Каталог", LayoutGrid],
@@ -63,7 +63,7 @@ const titles = {
   refer: "Пригласить друзей",
   sort: "Сортировка",
   buy: "Оформление",
-  done: "Покупка в демо",
+  done: "Заказ принят",
   promo: "Промокод",
   support: "Поддержка",
   admin: "Управление",
@@ -95,7 +95,32 @@ function Money({ value }) {
   );
 }
 function App() {
-  const [s, set] = useState(initial);
+  const [s, set] = useState(null);
+  const [error, setError] = useState("Подключение…"),
+    busy = useRef(false),
+    revision = useRef(0);
+  const [limit, cap] = useState("1"),
+    [reply, setReply] = useState({}),
+    [delivery, deliver] = useState({});
+  useEffect(() => {
+    let alive = true;
+    async function sync() {
+      if (busy.current) return;
+      const seq = ++revision.current;
+      try {
+        const state = await request("state");
+        if (alive && seq === revision.current) set(state);
+      } catch (e) {
+        if (alive) setError(e.message);
+      }
+    }
+    sync();
+    const timer = setInterval(sync, 20000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, []);
   const [theme, paint] = useState(() => {
     try {
       return localStorage.getItem("theme") || "night";
@@ -136,13 +161,42 @@ function App() {
     sum(String(Math.max(n, 50)));
     open("wallet");
   }
-  function run(action, data, after) {
+
+  async function run(action, data, after) {
+    if (busy.current) return;
+    busy.current = true;
+    revision.current++;
     try {
-      const next = demo(s, action, data);
+      let next = await request(action, data);
+      if (next.invoice) {
+        const status = await new Promise((resolve) =>
+          window.Telegram.WebApp.openInvoice(next.invoice, resolve),
+        );
+        if (status !== "paid") {
+          toast(
+            status === "pending"
+              ? "Ожидаем подтверждения Telegram"
+              : "Платёж не завершён",
+          );
+          return;
+        }
+        const payload = next.payload;
+        for (let i = 0; i < 12; i++) {
+          next = await request("state", { payload });
+          if (next.received) break;
+          await new Promise((resolve) => setTimeout(resolve, 750));
+        }
+        if (!next.received) {
+          toast("Ожидаем подтверждения. Баланс обновится автоматически");
+          return;
+        }
+      }
       set(next);
       after?.(next);
     } catch (e) {
       toast(e.message);
+    } finally {
+      busy.current = false;
     }
   }
   useEffect(() => {
@@ -151,7 +205,7 @@ function App() {
       dialog.current.scrollTop = 0;
       document.body.style.overflow = "hidden";
     } else {
-      dialog.current.close();
+      dialog.current?.close();
       document.body.style.overflow = "";
     }
   }, [modal]);
@@ -167,6 +221,18 @@ function App() {
     b.onClick(handler);
     return () => b.offClick(handler);
   }, [page, modal]);
+  if (!s)
+    return (
+      <div className="app">
+        <div className="wrap empty">
+          <h2>Twine Shop</h2>
+          <p>{error}</p>
+          <button className="primary" onClick={() => location.reload()}>
+            Обновить
+          </button>
+        </div>
+      </div>
+    );
   const products = s.products.filter(
     (p) =>
       p.active &&
@@ -219,7 +285,7 @@ function App() {
       Twine Shop
     </button>
   );
-  const invite = "Twine Shop · Пригласительный код TW-" + s.id;
+  const invite = s.invite;
   const copy = async (value) => {
     try {
       await navigator.clipboard.writeText(value);
@@ -238,20 +304,85 @@ function App() {
       </button>
     </div>
   );
-  const records = s.orders.map((o) => (
-    <div className="record" key={o.number}>
-      <Art kind={o.kind} />
-      <div>
-        <b>{o.title}</b>
-        <small>
-          {o.desc} · №{o.number}
-        </small>
-        <small>{stamp(o.time)} · Демо</small>
-        {o.recipient && <small>{o.recipient}</small>}
+  const records = (modal === "adminOrders" ? s.allOrders || [] : s.orders).map(
+    (o) => (
+      <div className="record" key={o.number}>
+        <Art kind={o.kind} />
+        <div>
+          <b>{o.title}</b>
+          <small>
+            {o.desc} · №{o.number}
+          </small>
+          <small>
+            {" "}
+            {stamp(o.time)} ·{" "}
+            {
+              {
+                done: "Выдан",
+                pending: "В обработке",
+                cancelled: "Возврат на баланс",
+              }[o.status]
+            }
+          </small>
+          {o.recipient && <small>{o.recipient}</small>}
+          {o.delivery && <p>{o.delivery}</p>}
+          {modal === "adminOrders" && (
+            <>
+              <small>
+                ID {o.uid} · {o.supplier || "Вручную"}
+              </small>
+              {o.status === "pending" && (
+                <div className="ops">
+                  <textarea
+                    placeholder="Результат выдачи или причина отмены"
+                    value={delivery[o.number] || ""}
+                    onChange={(e) =>
+                      deliver({ ...delivery, [o.number]: e.target.value })
+                    }
+                  />
+                  <button
+                    className="primary"
+                    disabled={!delivery[o.number]?.trim()}
+                    onClick={() => {
+                      if (
+                        confirm(
+                          "Выдать заказ №" + o.number + " с этим сообщением?",
+                        )
+                      )
+                        run("resolve", {
+                          number: o.number,
+                          status: "done",
+                          delivery: delivery[o.number],
+                        });
+                    }}
+                  >
+                    Выдать
+                  </button>
+                  <button
+                    onClick={() => {
+                      if (
+                        confirm(
+                          "Вернуть " + o.price + " ⭐ на баланс магазина?",
+                        )
+                      )
+                        run("resolve", {
+                          number: o.number,
+                          status: "cancelled",
+                          delivery: delivery[o.number] || "",
+                        });
+                    }}
+                  >
+                    Отменить и вернуть
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+        <Money value={o.price} />
       </div>
-      <Money value={o.price} />
-    </div>
-  ));
+    ),
+  );
   const edit = (k) => (e) => pick({ ...item, [k]: e.target.value });
   const promoInput = (
     <label>
@@ -361,7 +492,7 @@ function App() {
                     <button
                       className="product"
                       onClick={() => {
-                        pick(p);
+                        pick({ ...p, request: crypto.randomUUID() });
                         to("");
                         open("buy");
                       }}
@@ -418,7 +549,7 @@ function App() {
                 {avatar}
                 <div>
                   <h3>{s.name}</h3>
-                  <small>Демо-профиль · ID {s.id}</small>
+                  <small>Telegram ID {s.id}</small>
                 </div>
               </div>
               <div className="summary">
@@ -449,7 +580,9 @@ function App() {
                 [Gift, "Пригласить друзей", () => open("refer")],
                 [Palette, "Оформление", () => open("style")],
                 [Headphones, "Поддержка", () => open("support")],
-                [ShieldCheck, "Админ-панель", () => open("admin")],
+                ...(s.admin
+                  ? [[ShieldCheck, "Админ-панель", () => open("admin")]]
+                  : []),
               ].map(([icon, label, onClick]) => (
                 <Row key={label} {...{ icon, label, onClick }} />
               ))}
@@ -457,7 +590,7 @@ function App() {
           </div>
         )}
         <footer>
-          Twine Shop · Демо-режим
+          Twine Shop
           <button onClick={() => open("support")}>
             <Headphones size={17} />
             Поддержка
@@ -522,8 +655,8 @@ function App() {
               </div>
               <h3>5% от покупок друзей</h3>
               <p>
-                Бонус зачисляется на баланс магазина. В демо можно скопировать
-                пример приглашения. Регистрация и начисления отключены.
+                Отправь ссылку другу. Бонус начисляется после выдачи заказа и
+                округляется вниз до целой звезды.
               </p>
               <div className="ref">{invite}</div>
               <button className="primary" onClick={() => copy(invite)}>
@@ -535,8 +668,8 @@ function App() {
           {modal === "wallet" && (
             <>
               <p>
-                Пополнение от 50 Telegram Stars. В демо используются только
-                тестовые звёзды.
+                От 50 до 10 000 Telegram Stars. Средства поступят на внутренний
+                баланс магазина после подтверждения оплаты.
               </p>
               <div className="quick">
                 {[50, 100, 500, 1000].map((n) => (
@@ -555,7 +688,7 @@ function App() {
                   type="number"
                   step="1"
                   min="50"
-                  max="1000000"
+                  max="10000"
                   inputMode="numeric"
                   value={amount}
                   onChange={(e) => sum(e.target.value)}
@@ -564,14 +697,12 @@ function App() {
               <button
                 className="primary"
                 disabled={
-                  +amount < 50 ||
-                  !Number.isInteger(+amount) ||
-                  +amount > 1000000
+                  +amount < 50 || !Number.isInteger(+amount) || +amount > 10000
                 }
                 onClick={() =>
                   run("topup", { amount: +amount }, () => {
                     back();
-                    toast("Зачислено " + amount + " тестовых ⭐");
+                    toast("Зачислено " + amount + " ⭐");
                   })
                 }
               >
@@ -604,7 +735,8 @@ function App() {
                 <Money value={s.balance} />
               </div>
               <small>
-                Демо-покупка без выдачи товара. Используй вымышленные данные.
+                Заказ обработает продавец. Результат появится в разделе
+                «Покупки».
               </small>
               {s.balance < item.price ? (
                 <button
@@ -630,7 +762,7 @@ function App() {
             <>
               <Check className="success" />
               <h3>Заказ №{s.orders[0].number} оформлен</h3>
-              <p>Тестовая покупка сохранена в истории.</p>
+              <p>Заказ передан продавцу.</p>
               <button className="primary" onClick={() => visit(2)}>
                 Мои покупки
               </button>
@@ -639,7 +771,7 @@ function App() {
           {modal === "promo" && (
             <>
               {promoInput}
-              <p>Тестовый код TWINEE добавляет 50 ⭐ один раз.</p>
+              <p>Введи код, полученный от магазина.</p>
               <button
                 className="primary"
                 onClick={() =>
@@ -670,9 +802,14 @@ function App() {
           {modal === "support" && (
             <>
               <p>
-                Демо-обращение появится в локальной админ-панели. Не указывай
-                пароли и платёжные данные.
+                Задай вопрос продавцу. Не указывай пароли и платёжные данные.
               </p>
+              {s.tickets.map((t) => (
+                <div key={t.id}>
+                  <b>{t.msg}</b>
+                  <p>{t.reply || "Ожидает ответа"}</p>
+                </div>
+              ))}
               <textarea
                 value={msg}
                 onChange={(e) => write(e.target.value)}
@@ -686,7 +823,7 @@ function App() {
                   run("ticket", { msg }, () => {
                     write("");
                     back();
-                    toast("Обращение сохранено в демо");
+                    toast("Обращение принято");
                   })
                 }
               >
@@ -694,11 +831,18 @@ function App() {
               </button>
             </>
           )}
-          {modal === "admin" && (
+          {modal === "admin" && s.admin && (
             <>
-              <small>Демо · Изменения видны только в этом браузере</small>
+              <small>
+                Пользователи · {s.stats?.users} &nbsp; Продажи ·{" "}
+                {s.stats?.sales} ⭐
+              </small>
               <Row
-                label="Заказы"
+                label={
+                  "Заказы · " +
+                  s.allOrders.filter((o) => o.status === "pending").length +
+                  " в работе"
+                }
                 icon={ShoppingBag}
                 onClick={() => open("adminOrders")}
               />
@@ -712,7 +856,11 @@ function App() {
                 }}
               />
               <Row
-                label="Обращения"
+                label={
+                  "Обращения · " +
+                  s.inbox.filter((o) => !o.reply).length +
+                  " новых"
+                }
                 icon={Headphones}
                 onClick={() => open("ticket")}
               />
@@ -750,16 +898,55 @@ function App() {
             </>
           )}
           {modal === "ticket" &&
-            (s.tickets?.length ? (
-              s.tickets.map((t, i) => <p key={i}>{t}</p>)
+            s.admin &&
+            (s.inbox?.length ? (
+              s.inbox.map((t) => (
+                <section key={t.id} className="ops">
+                  <small>
+                    ID {t.uid} · {stamp(t.time)}
+                  </small>
+                  <b>{t.msg}</b>
+                  {t.reply ? (
+                    <p>{t.reply}</p>
+                  ) : (
+                    <>
+                      <textarea
+                        placeholder="Ответ покупателю"
+                        maxLength="1000"
+                        value={reply[t.id] || ""}
+                        onChange={(e) =>
+                          setReply({ ...reply, [t.id]: e.target.value })
+                        }
+                      />
+                      <button
+                        className="primary"
+                        onClick={() =>
+                          run("reply", { id: t.id, reply: reply[t.id] })
+                        }
+                      >
+                        Ответить
+                      </button>
+                    </>
+                  )}
+                </section>
+              ))
             ) : (
               <p>Нет обращений</p>
             ))}
           {modal === "adminOrders" &&
             (records.length ? records : <p>Заказов пока нет</p>)}
-          {modal === "codes" && (
+          {modal === "codes" && s.admin && (
             <>
               {promoInput}
+              <label>
+                Число активаций
+                <input
+                  type="number"
+                  min="1"
+                  value={limit}
+                  onChange={(e) => cap(e.target.value)}
+                />
+              </label>
               <label>
                 Бонус в звёздах
                 <input
@@ -771,7 +958,7 @@ function App() {
               <button
                 className="primary"
                 onClick={() =>
-                  run("code", { code, amount: +amount }, () => {
+                  run("code", { code, amount: +amount, limit: +limit }, () => {
                     type("");
                     toast("Код добавлен");
                   })
@@ -779,10 +966,20 @@ function App() {
               >
                 Создать код
               </button>
-              {Object.entries(s.codes).map(([k, v]) => (
-                <div className="line" key={k}>
-                  {k}
-                  <Money value={v} />
+              {s.codes.map((c) => (
+                <div className="line" key={c.code}>
+                  <div>
+                    {c.code}
+                    <small>Осталось {c.remaining}</small>
+                  </div>
+                  <Money value={c.amount} />
+                  {c.active && c.remaining ? (
+                    <button onClick={() => run("disable", { code: c.code })}>
+                      Отключить
+                    </button>
+                  ) : (
+                    <small>Закрыт</small>
+                  )}
                 </div>
               ))}
             </>
@@ -825,6 +1022,13 @@ function App() {
                     </option>
                   ))}
                 </select>
+              </label>
+              <label>
+                ID товара FoxReload (для сверки)
+                <input
+                  value={item.supplier || ""}
+                  onChange={edit("supplier")}
+                />
               </label>
               <label>
                 Цена в звёздах

@@ -1,72 +1,189 @@
-"""Demo host for Twine Shop. No payments, supplier requests or shared state."""
+"""Single-process Twine Shop service. Public HTTP only serves the bundle and signed API."""
 import asyncio
+import json
 import os
-from contextlib import asynccontextmanager
+import re
+import time
 from pathlib import Path
-from urllib.parse import urlparse
+from contextlib import suppress
+from aiohttp import web
+from aiogram import Bot, Dispatcher, F
+from aiogram.filters import Command, CommandStart
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo, LabeledPrice
+from aiogram.utils.web_app import safe_parse_webapp_init_data
+from shopdb import Shop, Invalid, require
 
-import uvicorn
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
-from fastapi.staticfiles import StaticFiles
+ROOT=Path(__file__).resolve().parent
+DIST=ROOT/"dist"
+cfg=json.loads((ROOT/"config.json").read_text("utf8")) if (ROOT/"config.json").exists() else {}
+OWNER=int(os.environ.get("TWINE_OWNER",cfg.get("owner",0)))
+PORT=int(os.environ.get("TWINE_PORT",cfg.get("port",8080)))
+URL=os.getenv("WEBAPP_URL",cfg.get("url",""))
+TOKEN_FILE=ROOT.parent/"twine-token.txt"
 
-ROOT = Path(__file__).resolve().parent / "dist"
+
+def get_token():
+    return os.getenv("TWINE_TOKEN","").strip() or (TOKEN_FILE.read_text("utf8").strip() if TOKEN_FILE.exists() else "")
 
 
-@asynccontextmanager
-async def lifespan(app):
-    token = os.environ.get("BOT_TOKEN")
-    url = os.environ.get("WEBAPP_URL")
-    if not token and not url:
-        yield
-        return
-    if not token or not url or urlparse(url).scheme != "https" or not urlparse(url).hostname:
-        raise RuntimeError("Укажи BOT_TOKEN и HTTPS-адрес WEBAPP_URL")
-    from aiogram import Bot, Dispatcher
-    from aiogram.filters import CommandStart
-    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
-
-    bot = Bot(token)
-    dp = Dispatcher()
-    owner = os.getenv("DEMO_USER_ID")
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="Открыть Twine Shop", web_app=WebAppInfo(url=url))
-    ]])
-
-    @dp.message(CommandStart())
-    async def start(message):
-        if message.chat.type != "private":
-            return
-        if owner and str(message.from_user.id) != owner:
-            return
-        await message.answer(
-            "Twine Shop · Демо-витрина. Тестовые звёзды и товары. "
-            "Покупки сохраняются только в этом браузере.",
-            reply_markup=keyboard,
-        )
-
-    task = asyncio.create_task(dp.start_polling(bot, handle_signals=False,
-                                                close_bot_session=False))
+def verify(token, data):
     try:
-        yield
-    finally:
+        info=safe_parse_webapp_init_data(token=token,init_data=data)
+        if info.user and not info.user.is_bot and -30 <= time.time()-info.auth_date.timestamp() <= 3600:
+            return info.user
+    except (ValueError,TypeError,KeyError,AttributeError):
+        pass
+    raise Invalid("Открой магазин заново через Telegram")
+
+
+def routes(shop, runtime):
+    app=web.Application(client_max_size=16384)
+    async def index(request):
+        return web.FileResponse(DIST/"index.html",headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer"})
+
+    async def health(request):
+        return web.json_response({"store":True,"bot":bool(runtime.get("bot"))})
+
+    async def api(request):
+        def answer(data, status=200):
+            return web.json_response(data,status=status,headers={"Cache-Control":"no-store"})
+        bot=runtime.get("bot")
+        if not bot or not OWNER:
+            return answer({"error":"Магазин подключается к Telegram"},503)
+        try:
+            u=verify(bot.token,request.headers.get("X-Telegram-Init-Data",""))
+        except Invalid as exc:
+            return answer({"error":str(exc)},401)
+        try:
+            require(request.content_type=="application/json")
+            data=await request.json()
+            require(isinstance(data,dict))
+            action=data.get("action")
+            p=data.get("data",{})
+            require(isinstance(p,dict) and isinstance(action,str))
+            shop.register(u.id,u.first_name)
+            if action!="state":
+                if action=="topup":
+                    require(shop.one("SELECT 1 FROM products WHERE active=1"),"Пополнение откроется после публикации товаров")
+                payload=shop.action(u.id,action,p)
+                if action=="topup":
+                    try:
+                        url=await bot.create_invoice_link(title="Баланс Twine Shop",
+                            description="Пополнение внутреннего баланса для покупки цифровых товаров",
+                            payload=payload,provider_token="",currency="XTR",
+                            prices=[LabeledPrice(label="Звёзды",amount=p["amount"])])
+                    except Exception:
+                        return answer({"error":"Не удалось создать счёт Telegram"},502)
+                    return answer({"invoice":url,"payload":payload})
+            state=shop.state(u.id)
+            state["invite"]="https://t.me/"+runtime["name"]+"?start=r"+str(u.id)
+            if action=="state" and isinstance(p.get("payload"),str):
+                state["received"]=bool(shop.one("SELECT 1 FROM invoices WHERE uid=? AND payload=? AND charge IS NOT NULL",u.id,p["payload"]))
+            return answer(state)
+        except Invalid as exc:
+            return answer({"error":str(exc)},400)
+        except (ValueError,TypeError,KeyError,OverflowError):
+            return answer({"error":"Проверь данные запроса"},400)
+
+    app.router.add_get("/",index)
+    app.router.add_get("/health",health)
+    app.router.add_static("/assets",DIST/"assets",show_index=False)
+    app.router.add_post("/api",api)
+    return app
+
+
+async def telegram(shop,runtime):
+    while True:
+        try:
+            token=get_token()
+            if token and OWNER:
+                break
+        except (OSError,ValueError):
+            pass
+        await asyncio.sleep(5)
+    dp=Dispatcher()
+    @dp.message(CommandStart())
+    async def start(m):
+        if m.chat.type!="private":
+            return
+        ref=re.fullmatch(r"/start r([1-9][0-9]{0,15})",m.text or "")
+        shop.register(m.from_user.id,m.from_user.first_name,int(ref[1]) if ref else None)
+        url=runtime.get("url")
+        if not url:
+            await m.answer("Витрина подключается. Повтори /start через минуту.")
+            return
+        await m.answer("Twine Shop · Цифровые товары",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Открыть Twine Shop",web_app=WebAppInfo(url=url))]]))
+
+    @dp.message(Command("paysupport","support"))
+    async def help_payment(m):
+        if m.chat.type=="private":
+            await m.answer("Для вопросов по оплате открой /start → Профиль → Поддержка. Если магазин недоступен, отправь /ticket и текст вопроса.")
+
+    @dp.message(Command("ticket"))
+    async def ticket(m):
+        if m.chat.type!="private":
+            return
+        msg=m.text.partition(" ")[2].strip()
+        if not 1<=len(msg)<=800:
+            await m.answer("Отправь /ticket и вопрос до 800 символов. Не отправляй пароли.")
+            return
+        shop.register(m.from_user.id,m.from_user.first_name)
+        shop.action(m.from_user.id,"ticket",{"msg":msg})
+        await m.answer("Обращение принято. Ответ появится в разделе поддержки.")
+
+    @dp.pre_checkout_query()
+    async def checkout(q):
+        ok=shop.checkout(q.from_user.id,q.invoice_payload,q.currency,q.total_amount,q.id)
+        await q.answer(ok=ok,error_message=None if ok else "Открой новый счёт в магазине")
+
+    @dp.message(F.successful_payment)
+    async def success(m):
+        pay=m.successful_payment
+        try:
+            credited=shop.paid(m.from_user.id,pay.invoice_payload,pay.currency,pay.total_amount,pay.telegram_payment_charge_id)
+        except Invalid:
+            print("Twine: unmatched payment, check Telegram transactions",flush=True)
+            await m.answer("Нужна сверка платежа. Напиши /paysupport")
+            return
+        if credited:
+            await m.answer(f"Зачислено {pay.total_amount} ⭐ на баланс Twine Shop")
+
+    async with Bot(token) as bot:
+        me=await bot.get_me()
+        runtime.update(bot=bot,name=me.username)
+        print("Twine Shop: Telegram online @"+me.username,flush=True)
+        try:
+            await dp.start_polling(bot,handle_signals=False,handle_as_tasks=False,close_bot_session=False)
+        finally:
+            runtime.pop("bot",None)
+
+
+async def workers(app):
+    async def supervise(name,fn,*args):
+        while True:
+            try:
+                await fn(*args)
+            except Exception as exc:
+                print("Twine",name,type(exc).__name__,"retry in 30s",flush=True)
+            await asyncio.sleep(30)
+    tasks=[asyncio.create_task(supervise("bot",telegram,shop,runtime))]
+    if not URL and cfg.get("quick_tunnel"):
+        from tunnel import tunnel
+        tasks.append(asyncio.create_task(supervise("tunnel",tunnel,ROOT,PORT,runtime)))
+    yield
+    for task in tasks:
         task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-        await bot.session.close()
+    await asyncio.gather(*tasks,return_exceptions=True)
+    shop.db.close()
 
 
-app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
-app.mount("/assets", StaticFiles(directory=ROOT / "assets"))
+if __name__=="__main__":
+    os.umask(0o077)
+    shop=Shop(ROOT/"twine.sqlite3",OWNER)
+    runtime={"url":URL}
+    app=routes(shop,runtime)
+    app.cleanup_ctx.append(workers)
+    print("Twine Shop: web ready; owner configured:",bool(OWNER),"token provided:",bool(get_token()),flush=True)
+    web.run_app(app,host="127.0.0.1",port=PORT,access_log=None)
 
-
-@app.get("/", response_class=HTMLResponse)
-async def shop():
-    page = (ROOT / "index.html").read_text(encoding="utf-8")
-    if os.getenv("BOT_TOKEN"):
-        page = page.replace("<head>", '<head><script src="https://telegram.org/js/telegram-web-app.js"></script>')
-    return page
-
-
-if __name__ == "__main__":
-    uvicorn.run(app, host=os.getenv("HOST", "127.0.0.1"),
-                port=int(os.getenv("SERVER_PORT", "8000")))

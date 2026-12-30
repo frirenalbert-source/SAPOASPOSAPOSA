@@ -1082,3 +1082,8 @@ textarea {
     mask-composite: intersect;
   }
 }
+.ops{display:grid;gap:12px;min-width:0;margin:10px 0}
+.ops textarea{width:100%}
+.record:has(.ops){flex-wrap:wrap}
+.record:has(.ops)>div:nth-child(2){min-width:100%;order:3}
+.record p{white-space:pre-wrap;user-select:text}

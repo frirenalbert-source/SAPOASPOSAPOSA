@@ -4,8 +4,7 @@
   "description": "",
   "scripts": {
     "build": "vite build",
-    "dev": "vite",
-    "standalone": "vite build --mode standalone && python standalone.py"
+    "dev": "vite"
   },
   "keywords": [],
   "author": "",
