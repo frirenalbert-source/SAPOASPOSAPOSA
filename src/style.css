@@ -1082,8 +1082,53 @@ textarea {
     mask-composite: intersect;
   }
 }
-.ops{display:grid;gap:12px;min-width:0;margin:10px 0}
-.ops textarea{width:100%}
-.record:has(.ops){flex-wrap:wrap}
-.record:has(.ops)>div:nth-child(2){min-width:100%;order:3}
-.record p{white-space:pre-wrap;user-select:text}
+.ops {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 10px 0;
+}
+.ops textarea {
+  width: 100%;
+}
+.record:has(.ops) {
+  flex-wrap: wrap;
+}
+.record:has(.ops) > div:nth-child(2) {
+  min-width: 100%;
+  order: 3;
+}
+.record p {
+  white-space: pre-wrap;
+  user-select: text;
+}
+.fox-panel,
+.fox-result {
+  display: grid;
+  gap: 12px;
+  padding: 15px;
+  background: var(--soft);
+  border-radius: 16px;
+  text-align: left;
+  justify-content: stretch;
+  min-width: 0;
+}
+.fox-result {
+  gap: 4px;
+}
+.fox-result strong,
+.fox-panel button:not(.primary),
+.ops button:not(.primary) {
+  color: var(--link);
+}
+.fox-panel input {
+  width: 100%;
+}
+.fox-panel .money {
+  font-size: 19px;
+}
+.record:has(.ops) .ops {
+  background: var(--soft);
+  border-radius: 12px;
+  padding: 12px;
+}

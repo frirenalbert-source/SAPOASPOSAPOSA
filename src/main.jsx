@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  Store,
   LayoutGrid,
   Heart,
   ShoppingBag,
@@ -32,6 +33,7 @@ import {
 } from "lucide-react";
 import "@fontsource-variable/manrope";
 import "./style.css";
+import { FoxPicker, Pricing, Recipient } from "./Fox";
 import gift from "./gift.png";
 import { Art, Star, styles } from "./art";
 import { categories, request } from "./store";
@@ -67,6 +69,7 @@ const titles = {
   promo: "Промокод",
   support: "Поддержка",
   admin: "Управление",
+  fox: "FoxReload",
   edit: "Карточка товара",
   codes: "Промокоды",
   log: "Пополнения",
@@ -135,6 +138,7 @@ function App() {
   const [stack, stackSet] = useState([]),
     modal = stack.at(-1),
     dialog = useRef();
+  const [note, setNote] = useState({});
   const [item, pick] = useState({}),
     [amount, sum] = useState("50"),
     [code, type] = useState(""),
@@ -329,9 +333,38 @@ function App() {
           {modal === "adminOrders" && (
             <>
               <small>
-                ID {o.uid} · {o.supplier || "Вручную"}
+                ID {o.uid} · {o.phase ? o.supplier : "Вручную"}
               </small>
-              {o.status === "pending" && (
+              {o.phase && (
+                <div className="ops">
+                  <small>FoxReload · {o.remote || o.idem}</small>
+                  {o.status === "pending" && (
+                    <>
+                      <small>
+                        {
+                          {
+                            queued: "В очереди",
+                            creating: "Создание заказа",
+                            paying: "Проверка оплаты",
+                            poll: "Проверка выдачи",
+                          }[o.phase]
+                        }
+                      </small>
+                      {o.issue && <p>{o.issue}</p>}
+                      <button
+                        onClick={() =>
+                          run("foxRetry", { number: o.number }, () =>
+                            toast("Проверка запланирована"),
+                          )
+                        }
+                      >
+                        Проверить статус
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+              {o.status === "pending" && !o.phase && (
                 <div className="ops">
                   <textarea
                     placeholder="Результат выдачи или причина отмены"
@@ -493,6 +526,7 @@ function App() {
                       className="product"
                       onClick={() => {
                         pick({ ...p, request: crypto.randomUUID() });
+                        setNote({});
                         to("");
                         open("buy");
                       }}
@@ -715,16 +749,24 @@ function App() {
               <Art kind={item.kind} />
               <h3>{item.title}</h3>
               <p>{item.desc}</p>
-              {item.cat !== 4 && (
-                <label>
-                  Получатель
-                  <input
-                    maxLength="64"
-                    placeholder={item.cat === 1 ? "@username" : "Ник или ID"}
-                    value={recipient}
-                    onChange={(e) => to(e.target.value)}
-                  />
-                </label>
+              {item.fox ? (
+                <Recipient
+                  fields={item.fox.fields}
+                  note={note}
+                  setNote={setNote}
+                />
+              ) : (
+                item.cat !== 4 && (
+                  <label>
+                    Получатель
+                    <input
+                      maxLength="64"
+                      placeholder={item.cat === 1 ? "@username" : "Ник или ID"}
+                      value={recipient}
+                      onChange={(e) => to(e.target.value)}
+                    />
+                  </label>
+                )
               )}
               <div className="line">
                 Стоимость
@@ -735,8 +777,10 @@ function App() {
                 <Money value={s.balance} />
               </div>
               <small>
-                Заказ обработает продавец. Результат появится в разделе
-                «Покупки».
+                {item.fox
+                  ? "Автовыдача после оплаты. Проверь данные перед покупкой."
+                  : "Заказ обработает продавец."}{" "}
+                Результат появится в разделе «Покупки».
               </small>
               {s.balance < item.price ? (
                 <button
@@ -748,9 +792,24 @@ function App() {
               ) : (
                 <button
                   className="primary"
-                  disabled={item.cat !== 4 && !recipient.trim()}
+                  disabled={
+                    item.fox
+                      ? item.fox.fields.some((f) => !note[f.name]?.trim())
+                      : item.cat !== 4 && !recipient.trim()
+                  }
                   onClick={() =>
-                    run("buy", { ...item, recipient }, () => stackSet(["done"]))
+                    run(
+                      "buy",
+                      {
+                        id: item.id,
+                        price: item.price,
+                        version: item.version,
+                        request: item.request,
+                        recipient,
+                        note,
+                      },
+                      () => stackSet(["done"]),
+                    )
                   }
                 >
                   Купить за <Money value={item.price} />
@@ -762,7 +821,11 @@ function App() {
             <>
               <Check className="success" />
               <h3>Заказ №{s.orders[0].number} оформлен</h3>
-              <p>Заказ передан продавцу.</p>
+              <p>
+                {item.fox
+                  ? "Результат автовыдачи появится в истории покупок."
+                  : "Заказ передан продавцу."}
+              </p>
               <button className="primary" onClick={() => visit(2)}>
                 Мои покупки
               </button>
@@ -847,6 +910,12 @@ function App() {
                 onClick={() => open("adminOrders")}
               />
               <Row
+                label="FoxReload"
+                detail="Поиск товаров, наценка и автовыдача"
+                icon={Store}
+                onClick={() => open("fox")}
+              />{" "}
+              <Row
                 label="Промокоды"
                 icon={Ticket}
                 onClick={() => {
@@ -886,7 +955,11 @@ function App() {
                   key={p.id}
                   icon={Pencil}
                   label={p.title}
-                  detail={p.desc + (p.active ? "" : " · Скрыт")}
+                  detail={
+                    p.desc +
+                    (p.fox ? " · FoxReload +" + p.fox.markup + "%" : "") +
+                    (p.active ? "" : " · Скрыт")
+                  }
                   onClick={() => {
                     pick(p);
                     open("edit");
@@ -984,7 +1057,35 @@ function App() {
               ))}
             </>
           )}
-          {modal === "edit" && (
+          {modal === "fox" && s.admin && (
+            <FoxPicker
+              configured={s.foxConfigured}
+              select={(r) => {
+                const kind =
+                  [
+                    "steam",
+                    "roblox",
+                    "spotify",
+                    "discord",
+                    "netflix",
+                    "apple",
+                    "telegram",
+                  ].find((k) => r.name.toLowerCase().includes(k)) || "telegram";
+                pick({
+                  title: r.name.slice(0, 50),
+                  desc: r.label,
+                  cat: r.deliveryType === "direct_topup" ? 2 : 4,
+                  kind,
+                  active: false,
+                  price: 0,
+                  supplier: r.supplier,
+                  fox: { ...r, rate: "", markup: "", qty: r.minimum },
+                });
+                stackSet((a) => [...a.slice(0, -1), "edit"]);
+              }}
+            />
+          )}
+          {modal === "edit" && s.admin && (
             <>
               <Art kind={item.kind} />
               <label>
@@ -1023,21 +1124,18 @@ function App() {
                   ))}
                 </select>
               </label>
-              <label>
-                ID товара FoxReload (для сверки)
-                <input
-                  value={item.supplier || ""}
-                  onChange={edit("supplier")}
-                />
-              </label>
-              <label>
-                Цена в звёздах
-                <input
-                  type="number"
-                  value={item.price}
-                  onChange={edit("price")}
-                />
-              </label>
+              {item.fox ? (
+                <Pricing item={item} pick={pick} toast={toast} />
+              ) : (
+                <label>
+                  Цена в звёздах
+                  <input
+                    type="number"
+                    value={item.price}
+                    onChange={edit("price")}
+                  />
+                </label>
+              )}
               <label className="line">
                 В каталоге
                 <input
@@ -1048,6 +1146,7 @@ function App() {
               </label>
               <button
                 className="primary"
+                disabled={!!item.fox && !item.fox.total}
                 onClick={() =>
                   run(
                     "save",

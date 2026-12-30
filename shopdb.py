@@ -1,4 +1,5 @@
 import re
+import json
 import secrets
 import sqlite3
 import time
@@ -44,7 +45,13 @@ def connect(path):
     CREATE TABLE IF NOT EXISTS tickets(id INTEGER PRIMARY KEY, uid INTEGER, msg TEXT, time INTEGER, reply TEXT DEFAULT '');
     CREATE INDEX IF NOT EXISTS orders_uid ON orders(uid,number);
     CREATE INDEX IF NOT EXISTS ledger_uid ON ledger(uid,id);
+    CREATE TABLE IF NOT EXISTS fox_jobs(number INTEGER PRIMARY KEY REFERENCES orders(number),
+        config TEXT NOT NULL, note TEXT NOT NULL, idem TEXT NOT NULL UNIQUE, remote TEXT UNIQUE,
+        phase TEXT DEFAULT 'queued', created INTEGER, due INTEGER DEFAULT 0,
+        attempts INTEGER DEFAULT 0, issue TEXT DEFAULT '');
     """)
+    if "fox" not in {r[1] for r in db.execute("PRAGMA table_info(products)")}:
+        db.execute("ALTER TABLE products ADD COLUMN fox TEXT")
     return db
 
 
@@ -94,20 +101,25 @@ class Shop:
         user=dict(self.one("SELECT id,name,balance FROM users WHERE id=?",uid))
         state=dict(**user,admin=admin,
             products=self.rows("SELECT * FROM products ORDER BY id" if admin else
-                "SELECT id,title,desc,cat,kind,price,active,version FROM products WHERE active=1 ORDER BY id"),
+                "SELECT id,title,desc,cat,kind,price,active,version,fox FROM products WHERE active=1 ORDER BY id"),
             favorites=[r[0] for r in self.db.execute("SELECT id FROM favorites WHERE uid=?",(uid,))],
             orders=self.rows("SELECT number,title,desc,kind,price,time,status,recipient,delivery FROM orders WHERE uid=? ORDER BY number DESC",uid),
             payments=self.rows("SELECT amount,label,time FROM ledger WHERE uid=? AND amount>0 ORDER BY id DESC",uid),
             tickets=self.rows("SELECT * FROM tickets WHERE uid=? ORDER BY id DESC",uid))
+        for product in state["products"]:
+            if product["fox"]:
+                info=json.loads(product["fox"])
+                product["fox"]=info if admin else {"fields":info["fields"],"deliveryType":info["deliveryType"]}
         if admin:
-            state.update(allOrders=self.rows("SELECT * FROM orders ORDER BY status='pending' DESC,number DESC"),
+            state.update(allOrders=self.rows("""SELECT orders.*,fox_jobs.phase,fox_jobs.remote,fox_jobs.issue,fox_jobs.idem
+                FROM orders LEFT JOIN fox_jobs USING(number) ORDER BY status='pending' DESC,number DESC"""),
                 inbox=self.rows("SELECT * FROM tickets ORDER BY reply='' DESC,id DESC"),
                 codes=self.rows("SELECT * FROM codes ORDER BY rowid DESC"),
                 stats=dict(users=self.one("SELECT count(*) FROM users")[0],
                 sales=self.one("SELECT coalesce(sum(price),0) FROM orders WHERE status='done'")[0]))
         return state
 
-    def action(self, uid, action, p):
+    def action(self, uid, action, p, *, automatic=False):
         sql=self.db.execute
         if action in ('save','code','disable','resolve','reply'):
             require(uid==self.owner,"Доступ закрыт")
@@ -122,13 +134,14 @@ class Shop:
                 require(p.get('kind') in ('telegram','premium','steam','stars','roblox','spotify','apple','ps','discord','netflix'))
                 require(p.get('active') in (0,1))
                 args=(text(p.get('title'),50),text(p.get('desc'),80),number(p.get('cat'),1,4),
-                    p['kind'],number(p.get('price')),int(p['active']),text(p.get('supplier',''),100,False))
+                    p['kind'],number(p.get('price')),int(p['active']),text(p.get('supplier',''),128,False),
+                    json.dumps(p["fox"]) if p.get("fox") else None)
                 if p.get('id'):
-                    require(sql("""UPDATE products SET title=?,desc=?,cat=?,kind=?,price=?,active=?,supplier=?,
+                    require(sql("""UPDATE products SET title=?,desc=?,cat=?,kind=?,price=?,active=?,supplier=?,fox=?,
                         version=version+1 WHERE id=? AND version=?""",(*args,number(p['id']),number(p.get('version')))).rowcount,
                         "Товар изменился. Обнови каталог")
                 else:
-                    sql("INSERT INTO products(title,desc,cat,kind,price,active,supplier) VALUES(?,?,?,?,?,?,?)",args)
+                    sql("INSERT INTO products(title,desc,cat,kind,price,active,supplier,fox) VALUES(?,?,?,?,?,?,?,?)",args)
             elif action=='topup':
                 amount=number(p.get('amount'),50,10000)
                 payload=secrets.token_urlsafe(24)
@@ -140,18 +153,24 @@ class Shop:
                     return
                 item=self.one("SELECT * FROM products WHERE id=? AND active=1",number(p.get('id')))
                 require(item and item['version']==p.get('version') and item['price']==p.get('price'),"Товар изменился. Обнови каталог")
-                recipient=text(p.get('recipient',''),64,item['cat']!=4)
+                recipient=(json.dumps(p["note"],ensure_ascii=False) if p["note"] else "") if item['fox'] else text(p.get('recipient',''),64,item['cat']!=4)
                 n=sql("""INSERT INTO orders(uid,item,title,desc,kind,price,recipient,time,status,request,supplier)
                      VALUES(?,?,?,?,?,?,?,?,'pending',?,?)""",
                      (uid,item['id'],item['title'],item['desc'],item['kind'],item['price'],recipient,now(),key,item['supplier'])).lastrowid
                 self.credit(uid,-item['price'],f"Заказ №{n}")
+                if item["fox"]:
+                    sql("INSERT INTO fox_jobs(number,config,note,idem,created) VALUES(?,?,?,?,?)",
+                        (n,item["fox"],json.dumps(p["note"]),"twine-"+secrets.token_hex(16),now()))
             elif action=='resolve':
                 n=number(p.get('number'))
                 order=self.one("SELECT * FROM orders WHERE number=? AND status='pending'",n)
                 require(order,"Заказ уже обработан")
                 status=p.get('status')
                 require(status in ('done','cancelled'))
-                delivery=text(p.get('delivery',''),1500,status=='done')
+                if self.one("SELECT 1 FROM fox_jobs WHERE number=?",n):
+                    require(automatic,"Заказ обрабатывается в FoxReload")
+                    sql("UPDATE fox_jobs SET phase='closed',issue='' WHERE number=?",(n,))
+                delivery=text(p.get('delivery',''),200000 if automatic else 1500,status=='done')
                 sql("UPDATE orders SET status=?,delivery=? WHERE number=?",(status,delivery,n))
                 if status=='cancelled':
                     self.credit(order['uid'],order['price'],f"Возврат за заказ №{n}")

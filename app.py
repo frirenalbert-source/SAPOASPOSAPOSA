@@ -13,6 +13,8 @@ from aiogram.filters import Command, CommandStart
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo, LabeledPrice
 from aiogram.utils.web_app import safe_parse_webapp_init_data
 from shopdb import Shop, Invalid, require
+import aiohttp
+import fox
 
 ROOT=Path(__file__).resolve().parent
 DIST=ROOT/"dist"
@@ -64,9 +66,14 @@ def routes(shop, runtime):
             require(isinstance(p,dict) and isinstance(action,str))
             shop.register(u.id,u.first_name)
             if action!="state":
+                if action.startswith("fox") or action in ("save","buy"):
+                    result=await runtime["fox"].prepare(shop,u.id,action,p)
+                    if result is not None:
+                        return answer(result)
                 if action=="topup":
                     require(shop.one("SELECT 1 FROM products WHERE active=1"),"Пополнение откроется после публикации товаров")
-                payload=shop.action(u.id,action,p)
+                if action!="foxRetry":
+                    payload=shop.action(u.id,action,p)
                 if action=="topup":
                     try:
                         url=await bot.create_invoice_link(title="Баланс Twine Shop",
@@ -77,6 +84,8 @@ def routes(shop, runtime):
                         return answer({"error":"Не удалось создать счёт Telegram"},502)
                     return answer({"invoice":url,"payload":payload})
             state=shop.state(u.id)
+            if state["admin"]:
+                state["foxConfigured"]=bool(fox.key())
             state["invite"]="https://t.me/"+runtime["name"]+"?start=r"+str(u.id)
             if action=="state" and isinstance(p.get("payload"),str):
                 state["received"]=bool(shop.one("SELECT 1 FROM invoices WHERE uid=? AND payload=? AND charge IS NOT NULL",u.id,p["payload"]))
@@ -168,7 +177,11 @@ async def workers(app):
             except Exception as exc:
                 print("Twine",name,type(exc).__name__,"retry in 30s",flush=True)
             await asyncio.sleep(30)
-    tasks=[asyncio.create_task(supervise("bot",telegram,shop,runtime))]
+    client=aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
+    runtime["fox"]=fox.Fox(client)
+    tasks=[asyncio.create_task(supervise("bot",telegram,shop,runtime)),
+           asyncio.create_task(supervise("orders",fox.worker,shop,runtime["fox"],runtime)),
+           asyncio.create_task(supervise("key check",check_fox,runtime["fox"]))]
     if not URL and cfg.get("quick_tunnel"):
         from tunnel import tunnel
         tasks.append(asyncio.create_task(supervise("tunnel",tunnel,ROOT,PORT,runtime)))
@@ -176,7 +189,27 @@ async def workers(app):
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks,return_exceptions=True)
+    await client.close()
     shop.db.close()
+
+
+async def check_fox(api):
+    previous=None
+    while True:
+        current=fox.key()
+        if current!=previous:
+            if current:
+                try:
+                    await api.api("/access/me")
+                    print("Twine FoxReload: access verified",flush=True)
+                except Invalid as exc:
+                    print("Twine FoxReload:",str(exc),flush=True)
+                    await asyncio.sleep(90)
+                    continue
+            else:
+                print("Twine FoxReload: waiting for key file",flush=True)
+            previous=current
+        await asyncio.sleep(15)
 
 
 if __name__=="__main__":

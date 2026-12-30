@@ -11,4 +11,5 @@ inline/
 config.json
 .twine-token
 twine-token.txt
+foxreload-key.txt
 cloudflared*
