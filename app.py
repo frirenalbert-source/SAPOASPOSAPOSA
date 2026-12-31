@@ -18,6 +18,7 @@ from aiogram.utils.web_app import safe_parse_webapp_init_data
 from shopdb import Shop, Invalid, require
 import aiohttp
 import fox
+import fazer
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("twine")
@@ -93,6 +94,7 @@ def routes(shop, runtime):
             state=shop.state(u.id)
             if state["admin"]:
                 state["foxConfigured"]=bool(fox.key())
+                state["fazerConfigured"]=bool(fazer.key())
             state["invite"]="https://t.me/"+runtime["name"]+"?start=r"+str(u.id)
             if action=="state" and isinstance(p.get("payload"),str):
                 state["received"]=bool(shop.one("SELECT 1 FROM invoices WHERE uid=? AND payload=? AND charge IS NOT NULL",u.id,p["payload"]))
@@ -239,7 +241,10 @@ async def workers(app):
     client=aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar(),
         connector=aiohttp.TCPConnector(ttl_dns_cache=5,keepalive_timeout=10))
     runtime["fox"]=fox.Fox(client)
-    tasks=[asyncio.create_task(supervise("bot",telegram,shop,runtime)),
+    cards = fazer.Fazer(client)
+    runtime["fox"].register("FazerCards", cards, {})
+    tasks=[asyncio.create_task(cards.probe()),
+           asyncio.create_task(supervise("bot",telegram,shop,runtime)),
            asyncio.create_task(supervise("orders",fox.worker,shop,runtime["fox"],runtime)),
            asyncio.create_task(supervise("key check",check_fox,runtime["fox"]))]
     if not URL and cfg.get("quick_tunnel"):

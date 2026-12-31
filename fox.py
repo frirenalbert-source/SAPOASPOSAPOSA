@@ -213,8 +213,23 @@ class Fox:
         return Offer(current["supplier"], current["currency"], qty, str(total),
                      current["deliveryType"], current["fields"])
 
-    async def pricing(self, p):
-        pid, currency, qty = ident(p["supplier"]), p["currency"], number(p["qty"])
+    async def pricing(self, p, *, payable=False):
+        from fazer import split_sku
+        pid, currency, qty = text(p["supplier"], 128), p["currency"], number(p["qty"])
+        primary_fazer = pid.startswith("fz|")
+        fox_sku = p.get("foxSku") if primary_fazer else pid
+        fazer_sku = pid if primary_fazer else p.get("fazerSku")
+        if fox_sku:
+            ident(fox_sku)
+        settings = {}
+        if fazer_sku:
+            split_sku(fazer_sku)
+            require("FazerCards" in self.providers, "FazerCards не подключён")
+            fx = decimal(p.get("usdRub")) if currency == "rub" else Decimal(1)
+            fee = decimal(p.get("fazerFee", "0"), "0", "100")
+            settings = dict(fazerSku=fazer_sku, usdRub=str(fx), fazerFee=str(fee))
+            if primary_fazer and fox_sku:
+                settings["foxSku"] = fox_sku
         kind, fields, mode = p["deliveryType"], p["fields"], p.get("mode", "direct")
         require(currency in ("rub", "usd") and kind in KINDS)
         require(kind != "esim" or qty == 1, "Для eSIM выбери одну позицию")
@@ -222,19 +237,28 @@ class Fox:
                 "Склад доступен только для кодов без данных получателя")
 
         async def check(name, adapter, sku):
+            native = "usd" if name == "FazerCards" else currency
             async with asyncio.timeout(12):
-                offer = await adapter.offer(sku, currency, qty)
-            require(offer.sku == sku and offer.currency == currency and number(offer.qty) == qty,
+                offer = await adapter.offer(sku, native, qty)
+                if name == "FazerCards" and payable:
+                    require(await adapter.funded(offer.total), "Недостаточно средств у поставщика")
+            require(offer.sku == sku and offer.currency == native and number(offer.qty) == qty,
                     "Несовпадение товара, валюты или количества")
             require(offer.delivery_type == kind and offer.fields == fields,
                     "Условия выдачи изменились. Выбери товар заново")
             cost = decimal(offer.total)
             require(cost == cost.quantize(Decimal("0.0001")), "Проверь точность цены")
-            return dict(provider=name, sku=sku, total=format(cost, ".4f"))
+            result = dict(provider=name, sku=sku)
+            if name == "FazerCards":
+                result["fazerTotal"] = format(cost, ".4f")
+                cost = (cost * fx * (100 + fee) / 100).quantize(Decimal("0.0001"), rounding=ROUND_CEILING)
+            return dict(result, total=format(cost, ".4f"))
 
         checks = {}
         for name, (adapter, mapping) in self.providers.items():
-            sku = pid if adapter is self else mapping.get(pid)
+            sku = fox_sku if adapter is self else mapping.get(pid)
+            if name == "FazerCards":
+                sku = fazer_sku
             if sku:
                 checks[name] = check(name, adapter, sku)
         results = await asyncio.gather(*checks.values(), return_exceptions=True)
@@ -258,7 +282,7 @@ class Fox:
         return dict(supplier=pid, currency=currency, qty=qty, rate=str(decimal(p["rate"])),
                     markup=str(decimal(p["markup"], "0", "10000")), price=price,
                     unit=format(unit, ".4f"), deliveryType=kind, fields=fields, mode=mode,
-                    offers=offers, **best)
+                    offers=offers, **settings, **best)
 
     async def replenish(self,shop,p,confirm):
         item=number(p["id"])
@@ -272,18 +296,26 @@ class Fox:
             request=text(p["request"],80)
             if shop.one("SELECT 1 FROM orders WHERE uid IS NULL AND request=?",request):
                 return
-        quote=await self.pricing(dict(cfg,qty=cfg["qty"]*packs))
+        quote=await self.pricing(dict(cfg,qty=cfg["qty"]*packs), payable=confirm)
         if not confirm:
             return dict(id=item,version=version,packs=packs,qty=quote["qty"],currency=quote["currency"],
                         total=quote["total"],provider=quote["provider"],sku=quote["sku"],
-                        offers=quote["offers"],request=secrets.token_urlsafe(24))
-        require(all(p.get(k)==quote[k] for k in ("total","currency","qty","provider","sku")),
+                        offers=quote["offers"],fazerTotal=quote.get("fazerTotal"),request=secrets.token_urlsafe(24))
+        require(all(p.get(k)==quote.get(k) for k in ("total","currency","qty","provider","sku","fazerTotal")),
                 "Предложение изменилось. Рассчитай закупку заново")
         shop.restock(item,version,request,quote)
 
     async def prepare(self,shop,uid,action,p):
         if action in ("foxCheck","foxSearch","foxQuote","save","foxRetry","foxStockQuote","foxStockBuy"):
             require(uid==shop.owner,"Доступ закрыт")
+        if action in ("foxFazerCheck", "foxFazerSearch"):
+            require(uid == shop.owner, "Доступ закрыт")
+            cards, _ = self.providers["FazerCards"]
+            try:
+                async with asyncio.timeout(13):
+                    return await cards.check() if action == "foxFazerCheck" else await cards.search(p)
+            except TimeoutError:
+                raise Invalid("FazerCards не ответил вовремя") from None
         if action in ("foxStockQuote","foxStockBuy"):
             return await self.replenish(shop,p,action=="foxStockBuy")
         if action=="foxCheck":
@@ -314,7 +346,7 @@ class Fox:
                 p["note"]=note_for(config["fields"],p.get("note",{}))
                 if config.get("mode")=="stock" and shop.available(row["id"])>=config["qty"]:
                     return
-                current=await self.pricing(config)
+                current=await self.pricing(config, payable=True)
                 p["_quoted"]=current
                 if current["total"]!=config["total"]:
                     with shop.db:
@@ -340,7 +372,7 @@ def validate_order(order,job,config):
     require(order.get("currency")==config["currency"] and order.get("paymentProvider") is None)
     require(decimal(order["price"])==decimal(config["total"]))
     items=order["items"]
-    require(items and all(i["product"]["id"]==config["supplier"] for i in items))
+    require(items and all(i["product"]["id"]==config.get("sku",config["supplier"]) for i in items))
     require(sum(i["quantity"] for i in items)==config["qty"])
     return oid
 
@@ -368,7 +400,7 @@ async def advance_fox(shop, fox, job, cfg):
             elif job["attempts"]>=5:
                 raise Invalid("Проверь создание заказа у поставщика")
         if not oid:
-            request=dict(itemId=cfg["supplier"],quantity=cfg["qty"],totalPrice=cfg["total"])
+            request=dict(itemId=cfg.get("sku",cfg["supplier"]),quantity=cfg["qty"],totalPrice=cfg["total"])
             note=json.loads(job["note"])
             if note:
                 request["note"]=note

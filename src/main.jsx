@@ -35,7 +35,7 @@ import {
 } from "lucide-react";
 import "@fontsource-variable/manrope";
 import "./style.css";
-import { FoxPicker, Pricing, Recipient, Stock } from "./Fox";
+import { FazerPicker, FoxPicker, Pricing, Recipient, Stock } from "./Fox";
 import gift from "./gift.png";
 import { Art, Star, styles } from "./art";
 import { categories, request } from "./store";
@@ -72,6 +72,9 @@ const titles = {
   support: "Поддержка",
   admin: "Управление",
   fox: "FoxReload",
+  fazer: "FazerCards",
+  linkFazer: "Привязать FazerCards",
+  linkFox: "Привязать FoxReload",
   edit: "Карточка товара",
   codes: "Промокоды",
   log: "Пополнения",
@@ -511,6 +514,8 @@ function App() {
       </div>
     ),
   );
+  const isFazer = modal === "fazer" || modal === "linkFazer";
+  const Picker = isFazer ? FazerPicker : FoxPicker;
   const edit = (k) => (e) => pick({ ...item, [k]: e.target.value });
   const promoInput = (
     <label>
@@ -1048,6 +1053,12 @@ function App() {
                 onClick={() => open("fox")}
               />{" "}
               <Row
+                label="FazerCards"
+                detail="Подарочные карты, пополнения и ключи игр"
+                icon={Store}
+                onClick={() => open("fazer")}
+              />
+              <Row
                 label="Промокоды"
                 icon={Ticket}
                 onClick={() => {
@@ -1206,10 +1217,23 @@ function App() {
               ))}
             </>
           )}
-          {modal === "fox" && s.admin && (
-            <FoxPicker
-              configured={s.foxConfigured}
+          {(isFazer || modal === "fox" || modal === "linkFox") && s.admin && (
+            <Picker
+              configured={isFazer ? s.fazerConfigured : s.foxConfigured}
+              usdOnly={modal === "linkFox"}
               select={(r) => {
+                if (modal === "linkFazer" || modal === "linkFox") {
+                  const f = item.fox;
+                  if (r.deliveryType !== f.deliveryType || JSON.stringify(r.fields) !== JSON.stringify(f.fields)) {
+                    toast("Способ выдачи или поля получателя различаются");
+                    return;
+                  }
+                  if (!window.confirm("Связать «" + item.title + "» с «" + r.name + "»? Сверь номинал и регион.")) return;
+                  const key = isFazer ? "fazerSku" : "foxSku";
+                  pick({ ...item, price: 0, fox: { ...f, [key]: r.supplier, total: null } });
+                  back();
+                  return;
+                }
                 const kind =
                   [
                     "steam",
@@ -1274,7 +1298,7 @@ function App() {
                 </select>
               </label>
               {item.fox ? (
-                <Pricing item={item} pick={pick} toast={toast} />
+                <Pricing item={item} pick={pick} toast={toast} link={open} />
               ) : (
                 <label>
                   Цена в звёздах
