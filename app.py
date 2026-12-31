@@ -10,7 +10,7 @@ from contextlib import suppress
 from aiohttp import web
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo, LabeledPrice
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo, LabeledPrice, MenuButtonWebApp, MenuButtonCommands
 from aiogram.utils.web_app import safe_parse_webapp_init_data
 from shopdb import Shop, Invalid, require
 import aiohttp
@@ -102,6 +102,36 @@ def routes(shop, runtime):
     return app
 
 
+async def sync_menu(bot,url):
+    # Use the default chat menu so a change applies without messaging buyers.
+    def matches(menu):
+        if not url:
+            return isinstance(menu,MenuButtonCommands)
+        return isinstance(menu,MenuButtonWebApp) and menu.web_app.url==url and menu.text=="Магазин"
+    if matches(await bot.get_chat_menu_button()):
+        return
+    target=MenuButtonWebApp(text="Магазин",web_app=WebAppInfo(url=url)) if url else MenuButtonCommands()
+    await bot.set_chat_menu_button(menu_button=target)
+    if not matches(await bot.get_chat_menu_button()):
+        raise RuntimeError("Telegram menu update pending")
+
+
+async def watch_menu(bot,runtime):
+    previous=None
+    while True:
+        url=runtime.get("url") or ""
+        if previous!=url:
+            try:
+                await sync_menu(bot,url)
+                previous=url
+                print("Twine Shop: menu verified",url or "commands",flush=True)
+            except Exception as exc:
+                print("Twine Shop: menu retry",type(exc).__name__,flush=True)
+                await asyncio.sleep(max(10,getattr(exc,"retry_after",0) or 0))
+                continue
+        await asyncio.sleep(2)
+
+
 async def telegram(shop,runtime):
     while True:
         try:
@@ -122,7 +152,7 @@ async def telegram(shop,runtime):
         if not url:
             await m.answer("Витрина подключается. Повтори /start через минуту.")
             return
-        await m.answer("Twine Shop · Цифровые товары\nЕсли ссылка устарела, отправь /start и открой новую кнопку.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+        await m.answer("Twine Shop · Цифровые товары\nОткрывай витрину через «Магазин» рядом с полем ввода. Если кнопка из старого сообщения устарела, отправь /start.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="Открыть Twine Shop",web_app=WebAppInfo(url=url))]]))
 
     @dp.message(Command("paysupport","support"))
@@ -163,10 +193,13 @@ async def telegram(shop,runtime):
         me=await bot.get_me()
         runtime.update(bot=bot,name=me.username)
         print("Twine Shop: Telegram online @"+me.username,flush=True)
+        menu_task=asyncio.create_task(watch_menu(bot,runtime))
         try:
             await dp.start_polling(bot,handle_signals=False,handle_as_tasks=False,close_bot_session=False)
         finally:
             runtime.pop("bot",None)
+            menu_task.cancel()
+            await asyncio.gather(menu_task,return_exceptions=True)
 
 
 async def workers(app):

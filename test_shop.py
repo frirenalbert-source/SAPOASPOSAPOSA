@@ -66,3 +66,32 @@ class ShopTests(unittest.TestCase):
         self.assertEqual(s.state(1)['codes'][0]['remaining'],1)
         s.action(1,'disable',dict(code='TWINEE'))
         self.assertRaises(Invalid,s.action,1,'redeem',dict(code='TWINEE'))
+
+
+class TelegramMenuTests(unittest.IsolatedAsyncioTestCase):
+    async def test_url_rotation_and_disconnect(self):
+        from app import sync_menu,MenuButtonCommands,MenuButtonWebApp
+        from unittest.mock import AsyncMock
+        bot=AsyncMock()
+        bot.get_chat_menu_button.return_value=MenuButtonCommands()
+        async def change(menu_button):
+            bot.get_chat_menu_button.return_value=menu_button
+            return True
+        bot.set_chat_menu_button.side_effect=change
+        for url in ("https://one.example.org","https://two.example.org"):
+            await sync_menu(bot,url)
+            await sync_menu(bot,url)
+            current=await bot.get_chat_menu_button()
+            self.assertIsInstance(current,MenuButtonWebApp)
+            self.assertEqual(current.web_app.url,url)
+        self.assertEqual(bot.set_chat_menu_button.await_count,2)
+        await sync_menu(bot,"")
+        self.assertIsInstance(await bot.get_chat_menu_button(),MenuButtonCommands)
+
+    async def test_menu_requires_readback(self):
+        from app import sync_menu,MenuButtonCommands
+        from unittest.mock import AsyncMock
+        bot=AsyncMock()
+        bot.get_chat_menu_button.return_value=MenuButtonCommands()
+        with self.assertRaises(RuntimeError):
+            await sync_menu(bot,"https://one.example.org")
