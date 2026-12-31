@@ -102,6 +102,17 @@ function Money({ value }) {
     </span>
   );
 }
+function telegramLayout() {
+  const t = window.Telegram?.WebApp;
+  return {
+    fullscreen: Boolean(t?.isFullscreen),
+    insets: {
+      "--device-top": (t?.safeAreaInset?.top || 0) + "px",
+      "--controls-top": (t?.contentSafeAreaInset?.top || 0) + "px",
+    },
+  };
+}
+
 function App() {
   const [s, set] = useState(null);
   const [error, setError] = useState("Подключение…"),
@@ -136,7 +147,7 @@ function App() {
       return "night";
     }
   });
-  const [fullscreen, setFullscreen] = useState(false);
+  const [{ fullscreen, insets }, setLayout] = useState(telegramLayout);
   const [page, go] = useState(0),
     [cat, filter] = useState(0),
     [query, search] = useState(""),
@@ -228,29 +239,26 @@ function App() {
     const t = window.Telegram?.WebApp;
     t?.ready();
     t?.expand();
-    // Fullscreen was added in Bot API 8.0. Some third-party clients expose
-    // the method while still rejecting the underlying WebApp event, so keep
-    // expand() as the universal fallback.
-    const supported =
-      typeof t?.requestFullscreen === "function" &&
-      (typeof t.versionAtLeast !== "function" || t.versionAtLeast("8.0"));
-    let fallback;
-    const changed = (event) => setFullscreen(Boolean(event?.is_fullscreen));
-    if (supported) {
-      fallback = () => t.expand?.();
-      try {
-        t.onEvent?.("fullscreenChanged", changed);
-        t.onEvent?.("fullscreenFailed", fallback);
-        t.requestFullscreen();
-      } catch {
-        fallback();
-      }
+    if (!t) return;
+    // Telegram sends these events without a payload. Read the updated WebApp.
+    const sync = () => setLayout(telegramLayout());
+    const events = ["safeAreaChanged", "contentSafeAreaChanged", "fullscreenChanged"];
+    const fallback = () => {
+      t.expand?.();
+      sync();
+    };
+    events.forEach((name) => t.onEvent?.(name, sync));
+    t.onEvent?.("fullscreenFailed", fallback);
+    try {
+      if (t.isVersionAtLeast?.("8.0") !== false && !t.isFullscreen)
+        t.requestFullscreen?.();
+    } catch {
+      fallback();
     }
+    sync();
     return () => {
-      if (supported) {
-        t.offEvent?.("fullscreenChanged", changed);
-        t.offEvent?.("fullscreenFailed", fallback);
-      }
+      events.forEach((name) => t.offEvent?.(name, sync));
+      t.offEvent?.("fullscreenFailed", fallback);
     };
   }, []);
   useEffect(() => {
@@ -272,7 +280,7 @@ function App() {
   }, [theme]);
   if (!s)
     return (
-      <div className="app">
+      <div className="app loading" style={insets} data-fullscreen={fullscreen}>
         <div className="wrap empty">
           <h2>Twine Shop</h2>
           <p>{error}</p>
@@ -326,13 +334,13 @@ function App() {
     </button>
   );
   const brand = (
-    <button className="logo" onClick={() => visit(0)}>
+    <>
       <svg width="40" height="36" viewBox="0 0 42 36" aria-hidden="true">
         <path fill="currentColor" d="M5 4H24L21 12H16L10 32H1L8 12H2Z" />
         <path fill="#558bff" d="M26 4H42L39 12H34L27 32H18L25 12H23Z" />
       </svg>
       Twine Shop
-    </button>
+    </>
   );
   const invite = s.invite;
   const copy = async (value) => {
@@ -534,10 +542,11 @@ function App() {
     </div>
   );
   return (
-    <div className="app" data-theme={theme}>
+    <div className="app" data-theme={theme} data-fullscreen={fullscreen} style={insets}>
+      <div className="mobile-title">{brand}</div>
       <header>
         <div className="wrap bar">
-          {brand}
+          <button className="logo" onClick={() => visit(0)}>{brand}</button>
           <div className="actions">
             {themeButton}
             {balance}

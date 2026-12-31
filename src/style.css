@@ -28,6 +28,10 @@
   box-shadow: 0 14px 34px #3156e966;
 }
 .app {
+  /* The device status bar and Telegram controls occupy separate rows. */
+  --system-top: max(env(safe-area-inset-top, 0px), var(--tg-safe-area-inset-top, 0px), var(--device-top, 0px));
+  --telegram-top: max(var(--tg-content-safe-area-inset-top, 0px), var(--controls-top, 0px));
+  --safe-top: calc(var(--system-top) + var(--telegram-top));
   --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px), var(--tg-content-safe-area-inset-bottom, 0px));
   --bg: #0c0e14;
   --panel: #171a23;
@@ -149,9 +153,15 @@ small {
   width: min(1120px, 91%);
   margin: auto;
 }
+.loading {
+  padding-top: var(--safe-top);
+}
+.mobile-title {
+  display: none;
+}
 header {
   border-bottom: 1px solid var(--line);
-  padding-top: env(safe-area-inset-top);
+  padding-top: var(--safe-top);
 }
 .bar,
 nav,
@@ -614,7 +624,8 @@ dialog {
   width: min(440px, 94%);
   max-width: 100%;
   border-radius: 24px;
-  max-height: 88dvh;
+  top: var(--safe-top);
+  max-height: min(88dvh, calc(100dvh - var(--safe-top) - 8px));
   overscroll-behavior: contain;
 }
 dialog::backdrop {
@@ -823,9 +834,6 @@ textarea {
   h2 {
     font-size: 24px;
   }
-  .bar {
-    height: 66px;
-  }
   .cats {
     gap: 8px;
     margin: 0 -4.5vw 16px;
@@ -840,19 +848,6 @@ textarea {
 @media (max-width: 520px) {
   .wrap {
     width: 92%;
-  }
-  .bar {
-    height: 62px;
-  }
-  .logo {
-    font-size: 18px;
-    gap: 5px;
-  }
-  .logo svg {
-    width: 30px;
-  }
-  .actions .avatar {
-    display: none;
   }
   .balance,
   .icon {
@@ -1000,9 +995,6 @@ textarea {
   }
   .info {
     padding: 10px 8px;
-  }
-  .logo {
-    font-size: 16px;
   }
   .info h3 {
     font-size: 12px;
@@ -1263,9 +1255,65 @@ dialog[open] {
     animation-duration: 0.01ms !important;
   }
 }
-@media (max-width: 870px) {
+@media (max-width: 870px), (pointer: coarse) and (orientation: landscape) {
+  .app {
+    --title-height: max(44px, var(--telegram-top));
+    --safe-top: calc(var(--system-top) + var(--title-height));
+  }
+  .app[data-fullscreen="true"] {
+    --title-height: max(54px, var(--telegram-top));
+  }
+  .mobile-title {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    height: var(--safe-top);
+    padding-top: var(--system-top);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    background: var(--bg);
+    font-size: clamp(14px, 4vw, 17px);
+    font-weight: 800;
+    letter-spacing: -0.035em;
+    user-select: none;
+  }
+  .mobile-title svg {
+    width: 23px;
+    height: 20px;
+  }
   header {
     position: relative;
+    padding-top: 0;
+    background: var(--bg);
+  }
+  .logo {
+    display: none;
+  }
+  .bar {
+    height: 56px;
+  }
+  .bar .actions {
+    width: 100%;
+    gap: 8px;
+  }
+  .actions .balance {
+    order: -1;
+    margin-right: auto;
+  }
+  .actions .avatar {
+    height: 38px;
+    width: 38px;
+    font-size: 16px;
+  }
+  .app button, .app input, .app select, .app textarea {
+    scroll-margin-top: calc(var(--safe-top) + 8px);
+  }
+}
+@media (max-width: 350px) {
+  .mobile-title svg {
+    display: none;
   }
 }
 @media (min-width: 1180px) {
