@@ -1,8 +1,10 @@
 """Single-process Twine Shop service. Public HTTP only serves the bundle and signed API."""
 import asyncio
 import json
+import logging
 import os
 import re
+import sqlite3
 import time
 import secrets
 from pathlib import Path
@@ -17,11 +19,15 @@ from shopdb import Shop, Invalid, require
 import aiohttp
 import fox
 
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logger = logging.getLogger("twine")
+
 ROOT=Path(__file__).resolve().parent
 DIST=ROOT/"dist"
 cfg=json.loads((ROOT/"config.json").read_text("utf8")) if (ROOT/"config.json").exists() else {}
 OWNER=int(os.environ.get("TWINE_OWNER",cfg.get("owner",0)))
-PORT=int(os.environ.get("TWINE_PORT",cfg.get("port",8080)))
+PORT=int(os.environ.get("TWINE_PORT",os.environ.get("PORT",cfg.get("port",8080))))
+HOST=os.getenv("TWINE_HOST",cfg.get("host","127.0.0.1"))
 URL=os.getenv("WEBAPP_URL",cfg.get("url",""))
 TOKEN_FILE=ROOT.parent/"twine-token.txt"
 
@@ -95,6 +101,14 @@ def routes(shop, runtime):
             return answer({"error":str(exc)},400)
         except (ValueError,TypeError,KeyError,OverflowError):
             return answer({"error":"Проверь данные запроса"},400)
+        except sqlite3.Error:
+            logger.exception("database error while handling API request action=%r", locals().get("action"))
+            return answer({"error":"Сервис временно занят. Повтори через несколько секунд"},503)
+        except Exception:
+            # Never return an HTML 500 page to the Mini App. It is shown as a
+            # misleading network error and gives the operator no context.
+            logger.exception("unexpected API error action=%r", locals().get("action"))
+            return answer({"error":"Внутренняя ошибка сервиса. Попробуй ещё раз"},500)
 
     app.router.add_get("/",index)
     app.router.add_get("/health",health)
@@ -220,7 +234,7 @@ async def workers(app):
             try:
                 await fn(*args)
             except Exception as exc:
-                print("Twine",name,type(exc).__name__,"retry in 30s",flush=True)
+                logger.exception("worker %s failed, retry in 30s",name)
             await asyncio.sleep(30)
     client=aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar(),
         connector=aiohttp.TCPConnector(ttl_dns_cache=5,keepalive_timeout=10))
@@ -267,5 +281,5 @@ if __name__=="__main__":
     app=routes(shop,runtime)
     app.cleanup_ctx.append(workers)
     print("Twine Shop: web ready; owner configured:",bool(OWNER),"token provided:",bool(get_token()),flush=True)
-    web.run_app(app,host="127.0.0.1",port=PORT,access_log=None)
+    web.run_app(app,host=HOST,port=PORT,access_log=None)
 

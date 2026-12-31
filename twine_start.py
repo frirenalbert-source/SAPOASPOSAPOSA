@@ -13,9 +13,14 @@ shop = root / "twine"
 env = {k:v for k,v in os.environ.items() if not k.startswith(("TWINE_", "BOT_TOKEN", "FOXRELOAD"))}
 env["PATH"] = str(node.parent) + os.pathsep + env.get("PATH","")
 services = {
-    "Steam Idler": ([str(node), "idler.js"], steam, env),
     "Twine Shop": ([sys.executable, "-u", "app.py"], shop, os.environ.copy()),
 }
+# A standalone installation can keep app.py in the same directory as this
+# launcher. H1Panel installations may also include the optional Steam service.
+if not (shop / "app.py").is_file() and (root / "app.py").is_file():
+    services["Twine Shop"] = ([sys.executable, "-u", "app.py"], root, os.environ.copy())
+if node.is_file() and (steam / "idler.js").is_file():
+    services["Steam Idler"] = ([str(node), "idler.js"], steam, env)
 children = {}
 retry = {}
 stopping = False

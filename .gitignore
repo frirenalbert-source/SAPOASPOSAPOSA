@@ -4,7 +4,6 @@ node_modules/
 __pycache__/
 .venv/
 Twine.html
-dist/
 
 inline/
 *.sqlite3*

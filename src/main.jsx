@@ -30,6 +30,8 @@ import {
   Sun,
   Moon,
   Sparkles,
+  RefreshCw,
+  Maximize2,
 } from "lucide-react";
 import "@fontsource-variable/manrope";
 import "./style.css";
@@ -131,6 +133,7 @@ function App() {
       return "night";
     }
   });
+  const [fullscreen, setFullscreen] = useState(false);
   const [page, go] = useState(0),
     [cat, filter] = useState(0),
     [query, search] = useState(""),
@@ -205,18 +208,50 @@ function App() {
   }
   useEffect(() => {
     if (modal) {
-      dialog.current.showModal();
-      dialog.current.scrollTop = 0;
+      // A dialog stays open while switching between modal screens. Calling
+      // showModal() again throws InvalidStateError in that case.
+      if (dialog.current && !dialog.current.open) dialog.current.showModal();
+      if (dialog.current) dialog.current.scrollTop = 0;
       document.body.style.overflow = "hidden";
     } else {
-      dialog.current?.close();
+      if (dialog.current?.open) dialog.current.close();
       document.body.style.overflow = "";
     }
+    return () => {
+      document.body.style.overflow = "";
+    };
   }, [modal]);
   useEffect(() => {
     const t = window.Telegram?.WebApp;
     t?.ready();
     t?.expand();
+    // Fullscreen was added in Bot API 8.0. Some third-party clients expose
+    // the method while still rejecting the underlying WebApp event, so keep
+    // expand() as the universal fallback.
+    const supported =
+      typeof t?.requestFullscreen === "function" &&
+      (typeof t.versionAtLeast !== "function" || t.versionAtLeast("8.0"));
+    let fallback;
+    const changed = (event) => setFullscreen(Boolean(event?.is_fullscreen));
+    if (supported) {
+      fallback = () => t.expand?.();
+      try {
+        t.onEvent?.("fullscreenChanged", changed);
+        t.onEvent?.("fullscreenFailed", fallback);
+        t.requestFullscreen();
+      } catch {
+        fallback();
+      }
+    }
+    return () => {
+      if (supported) {
+        t.offEvent?.("fullscreenChanged", changed);
+        t.offEvent?.("fullscreenFailed", fallback);
+      }
+    };
+  }, []);
+  useEffect(() => {
+    const t = window.Telegram?.WebApp;
     const b = t?.BackButton;
     if (!b) return;
     const handler = () => (modal ? back() : visit(0));
@@ -225,6 +260,13 @@ function App() {
     b.onClick(handler);
     return () => b.offClick(handler);
   }, [page, modal]);
+  useEffect(() => {
+    const t = window.Telegram?.WebApp;
+    const colors = { night: "#0c0e14", light: "#f4f6fb", iris: "#140c20" };
+    try {
+      t?.setHeaderColor?.(colors[theme] || colors.night);
+    } catch {}
+  }, [theme]);
   if (!s)
     return (
       <div className="app">
@@ -298,6 +340,46 @@ function App() {
       toast("Выделите текст и скопируйте вручную");
     }
   };
+  const share = async () => {
+    const text = "Загляни в Twine Shop — здесь можно купить цифровые товары";
+    try {
+      if (navigator.share) {
+        await navigator.share({ title: "Twine Shop", text, url: invite });
+        return;
+      }
+    } catch (error) {
+      if (error?.name === "AbortError") return;
+    }
+    await copy(invite);
+  };
+  const enterFullscreen = () => {
+    const t = window.Telegram?.WebApp;
+    const requestBrowserFullscreen = () => {
+      try {
+        const result = document.documentElement.requestFullscreen?.();
+        result?.catch?.(() => {});
+      } catch {}
+    };
+    try {
+      t?.expand();
+      if (typeof t?.requestFullscreen === "function") {
+        t.requestFullscreen();
+      }
+      // Telegram Desktop clients may expose the WebApp method but reject it.
+      // The browser API is a useful second attempt when this function runs
+      // directly from the user's click.
+      requestBrowserFullscreen();
+    } catch {}
+  };
+  const generateCode = () => {
+    const bytes = new Uint8Array(6);
+    crypto.getRandomValues(bytes);
+    const value = Array.from(bytes, (n) => n.toString(36).padStart(2, "0"))
+      .join("")
+      .slice(0, 10)
+      .toUpperCase();
+    type(value);
+  };
   const empty = (title, text) => (
     <div className="empty">
       <PackageOpen />
@@ -329,7 +411,19 @@ function App() {
             }
           </small>
           {o.recipient && <small>{o.recipient}</small>}
-          {o.delivery && <p>{o.delivery}</p>}
+          {o.delivery && (
+            <div className="delivery-result">
+              <p>{o.delivery}</p>
+              <button
+                className="copy-delivery"
+                aria-label="Скопировать результат заказа"
+                onClick={() => copy(o.delivery)}
+              >
+                <Copy size={16} />
+                Скопировать
+              </button>
+            </div>
+          )}
           {modal === "adminOrders" && (
             <>
               <small>
@@ -447,7 +541,10 @@ function App() {
                 onClick={() => visit(i)}
               >
                 <I size={19} />
-                {title}
+                <span className="nav-label">{title}</span>
+                {i === 1 && s.favorites.length > 0 && (
+                  <span className="nav-count">{s.favorites.length}</span>
+                )}
               </button>
             ))}
           </nav>
@@ -481,6 +578,8 @@ function App() {
                 <Search size={19} />
                 <input
                   aria-label="Поиск"
+                  type="search"
+                  autoComplete="off"
                   placeholder="Поиск товаров"
                   value={query}
                   onChange={(e) => search(e.target.value)}
@@ -536,6 +635,11 @@ function App() {
                       <div className="info">
                         <h3>{p.title}</h3>
                         <small>{p.desc}</small>
+                        {p.fox && (
+                          <span className="product-badge">
+                            <Sparkles size={14} /> Автовыдача
+                          </span>
+                        )}
                         <div className="price">
                           <Money value={p.price} />
                           <span>
@@ -634,6 +738,8 @@ function App() {
       </main>
       <dialog
         ref={dialog}
+        aria-modal="true"
+        aria-labelledby="dialog-title"
         onCancel={(e) => {
           e.preventDefault();
           back();
@@ -649,27 +755,42 @@ function App() {
                 <ArrowLeft />
               </button>
             )}
-            <h3>{titles[modal]}</h3>
+            <h3 id="dialog-title">{titles[modal]}</h3>
             <button aria-label="Закрыть" onClick={close}>
               <X size={22} />
             </button>
           </div>
           {modal === "style" &&
-            themes.map(([id, label, icon]) => (
+            <>
+              {themes.map(([id, label, icon]) => (
+                <Row
+                  key={id}
+                  {...{ label, icon }}
+                  onClick={() => {
+                    paint(id);
+                    try {
+                      localStorage.setItem("theme", id);
+                    } catch {}
+                    back();
+                  }}
+                >
+                  {id === theme && <Check />}
+                </Row>
+              ))}
               <Row
-                key={id}
-                {...{ label, icon }}
+                label={fullscreen ? "Полный экран включён" : "На весь экран"}
+                detail={
+                  fullscreen
+                    ? "Режим включён в Telegram"
+                    : "Для Linux и старых клиентов Telegram"
+                }
+                icon={Maximize2}
                 onClick={() => {
-                  paint(id);
-                  try {
-                    localStorage.setItem("theme", id);
-                  } catch {}
+                  enterFullscreen();
                   back();
                 }}
-              >
-                {id === theme && <Check />}
-              </Row>
-            ))}
+              />
+              </>}
           {modal === "sort" &&
             sorts.map((label, i) => (
               <Row
@@ -694,10 +815,16 @@ function App() {
                 округляется вниз до целой звезды.
               </p>
               <div className="ref">{invite}</div>
-              <button className="primary" onClick={() => copy(invite)}>
-                <Copy size={18} />
-                Скопировать
-              </button>
+              <div className="share-actions">
+                <button className="primary" onClick={share}>
+                  <Send size={18} />
+                  Поделиться
+                </button>
+                <button className="secondary" onClick={() => copy(invite)}>
+                  <Copy size={18} />
+                  Скопировать
+                </button>
+              </div>
             </>
           )}
           {modal === "wallet" && (
@@ -1016,7 +1143,20 @@ function App() {
             (records.length ? records : <p>Заказов пока нет</p>)}
           {modal === "codes" && s.admin && (
             <>
-              {promoInput}
+              <div className="code-tools">
+                {promoInput}
+                <button
+                  className="icon"
+                  aria-label="Сгенерировать промокод"
+                  title="Сгенерировать промокод"
+                  onClick={generateCode}
+                >
+                  <RefreshCw size={19} />
+                </button>
+              </div>
+              <small className="form-hint">
+                Код из 10 символов. Поделись им с покупателями после создания.
+              </small>
               <label>
                 Число активаций
                 <input
@@ -1036,6 +1176,7 @@ function App() {
               </label>
               <button
                 className="primary"
+                disabled={!code || +amount < 1 || +limit < 1}
                 onClick={() =>
                   run("code", { code, amount: +amount, limit: +limit }, () => {
                     type("");
