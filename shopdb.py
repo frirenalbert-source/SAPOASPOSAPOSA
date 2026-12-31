@@ -123,7 +123,7 @@ class Shop:
             require(not last or last["status"]!="pending","Закупка уже выполняется")
             n=self.db.execute("""INSERT INTO orders(uid,item,title,price,time,status,request,supplier)
                 VALUES(NULL,?,?,0,?,'pending',?,?)""",
-                (item,product["title"],now(),request,product["supplier"])).lastrowid
+                (item,product["title"],now(),request,config["sku"])).lastrowid
             self.db.execute("INSERT INTO fox_jobs(number,config,note,idem,created) VALUES(?,?,'{}',?,?)",
                 (n,json.dumps(config),"stock-"+secrets.token_hex(16),now()))
 
@@ -152,9 +152,10 @@ class Shop:
                     if job:
                         status=dict(job)
                         cfg=json.loads(status.pop("config"))
-                        product["restock"]=dict(status,qty=cfg["qty"],total=cfg["total"],currency=cfg["currency"])
+                        product["restock"]=dict(status,provider=cfg.get("provider","FoxReload"),qty=cfg["qty"],total=cfg["total"],currency=cfg["currency"])
         if admin:
             state.update(allOrders=self.rows("""SELECT orders.*,fox_jobs.phase,fox_jobs.remote,fox_jobs.issue,fox_jobs.idem,
+                coalesce(json_extract(fox_jobs.config,'$.provider'),'FoxReload') AS provider,
                 EXISTS(SELECT 1 FROM inventory WHERE sold=orders.number) AS fromStock
                 FROM orders LEFT JOIN fox_jobs USING(number) WHERE uid IS NOT NULL ORDER BY status='pending' DESC,number DESC"""),
                 inbox=self.rows("SELECT * FROM tickets ORDER BY reply='' DESC,id DESC"),
@@ -218,8 +219,11 @@ class Shop:
                             self.reward(uid,item["price"])
                             return
                         require(p.get("_quoted"),"Склад изменился. Повтори покупку")
+                    # prepare() discards client input and supplies the live winning quote.
+                    selected=p["_quoted"]
+                    sql("UPDATE orders SET supplier=? WHERE number=?",(selected["sku"],n))
                     sql("INSERT INTO fox_jobs(number,config,note,idem,created) VALUES(?,?,?,?,?)",
-                        (n,item["fox"],json.dumps(p["note"]),"twine-"+secrets.token_hex(16),now()))
+                        (n,json.dumps(selected),json.dumps(p["note"]),"twine-"+secrets.token_hex(16),now()))
             elif action=='resolve':
                 n=number(p.get('number'))
                 order=self.one("SELECT * FROM orders WHERE number=? AND status='pending'",n)
@@ -227,17 +231,17 @@ class Shop:
                 status=p.get('status')
                 require(status in ('done','cancelled'))
                 if self.one("SELECT 1 FROM fox_jobs WHERE number=?",n):
-                    require(automatic,"Заказ обрабатывается в FoxReload")
+                    require(automatic,"Заказ обрабатывается поставщиком")
                     sql("UPDATE fox_jobs SET phase='closed',issue='' WHERE number=?",(n,))
                 if order["uid"] is None:
                     require(automatic)
                     if status=="done":
                         cfg=json.loads(self.one("SELECT config FROM fox_jobs WHERE number=?",n)[0])
                         codes=p["delivery"]
-                        require(isinstance(codes,list) and len(codes)==cfg["qty"],"Сверь количество кодов в FoxReload")
+                        require(isinstance(codes,list) and len(codes)==cfg["qty"],"Сверь количество кодов у поставщика")
                         for code in codes:
                             require(sql("INSERT OR IGNORE INTO inventory(item,source,code) VALUES(?,?,?)",
-                                (order["item"],n,text(code,200000))).rowcount,"Повтор кода. Сверь выдачу в FoxReload")
+                                (order["item"],n,text(code,200000))).rowcount,"Повтор кода. Сверь выдачу у поставщика")
                     sql("UPDATE orders SET status=? WHERE number=?",(status,n))
                     return
                 delivery=text(p.get('delivery',''),200000 if automatic else 1500,status=='done')

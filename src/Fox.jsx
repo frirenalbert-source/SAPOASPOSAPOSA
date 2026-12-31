@@ -103,6 +103,21 @@ export function FoxPicker({ configured, select }) {
   );
 }
 
+function Offers({ quote }) {
+  const offers = quote.offers || [{ provider: "FoxReload", total: quote.total }];
+  return (
+    <div className="offers">
+      <small>{offers.length > 1 ? "Предложения за весь заказ" : "Закупка"}</small>
+      {offers.map(({ provider, total }, index) => (
+        <div key={provider} className="line">
+          <span>{provider}{!index && offers.length > 1 && " · Выбрано"}</span>
+          <b>{total} {quote.currency.toUpperCase()}</b>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function Pricing({ item, pick, toast }) {
   const [busy, wait] = useState(false);
   const f = item.fox;
@@ -123,10 +138,10 @@ export function Pricing({ item, pick, toast }) {
   const currency = f.currency.toUpperCase();
   return (
     <div className="fox-panel">
-      <b>Автовыдача FoxReload</b>
-      <small>{f.supplier}</small>
+      <b>Автоматическая закупка</b>
+      <small>Товар в FoxReload · {f.supplier}</small>
       <small>
-        Цена за единицу · {f.unit} {currency}
+        Средняя цена за единицу · {f.unit} {currency}
       </small>
       <label>
         Количество за одну покупку
@@ -167,9 +182,7 @@ export function Pricing({ item, pick, toast }) {
       </button>
       {f.total && (
         <>
-          <small>
-            Закупка · {f.total} {currency}
-          </small>
+          <Offers quote={f} />
           <b className="money">Продажа · {item.price} ⭐</b>
         </>
       )}
@@ -190,8 +203,8 @@ export function Pricing({ item, pick, toast }) {
       )}
       <small>
         {f.mode === "stock"
-          ? "Готовые коды выдаются сразу. Если их не хватит, магазин закупит заказ в FoxReload. Для пополнения склада сохрани и открой карточку снова."
-          : "Магазин закупит товар с баланса FoxReload только после оплаты покупателем. Сохранение карточки бесплатно."}
+          ? "Готовые коды выдаются сразу. Если их не хватит, магазин выберет самое дешёвое доступное предложение. Для пополнения склада сохрани и открой карточку снова."
+          : "После оплаты покупателем магазин выберет самое дешёвое доступное предложение. Сохранение карточки бесплатно."}
       </small>
     </div>
   );
@@ -240,7 +253,7 @@ export function Stock({ product, run, toast }) {
       {last && (
         <>
           <small>
-            Закупка №{last.number} · {last.qty} шт. · {last.total}{" "}
+            Закупка №{last.number} · {last.provider} · {last.qty} шт. · {last.total}{" "}
             {last.currency.toUpperCase()} ·{" "}
             {
               {
@@ -292,9 +305,10 @@ export function Stock({ product, run, toast }) {
               </button>
             ) : (
               <>
+                <Offers quote={quote} />
                 <small>
                   {product.title} · {quote.qty} шт. Коды поступят на склад.
-                  Деньги спишутся с баланса FoxReload сразу после подтверждения.
+                  Деньги спишутся с баланса {quote.provider} после подтверждения.
                 </small>
                 <button className="primary" disabled={busy} onClick={confirm}>
                   {busy

@@ -432,7 +432,7 @@ function App() {
               </small>
               {o.phase && (
                 <div className="ops">
-                  <small>FoxReload · {o.remote || o.idem}</small>
+                  <small>{o.provider} · {o.remote || o.idem}</small>
                   {o.status === "pending" && (
                     <>
                       <small>
@@ -533,21 +533,6 @@ function App() {
       <header>
         <div className="wrap bar">
           {brand}
-          <nav>
-            {nav.map(([title, I], i) => (
-              <button
-                key={title}
-                aria-current={page === i ? "page" : undefined}
-                onClick={() => visit(i)}
-              >
-                <I size={19} />
-                <span className="nav-label">{title}</span>
-                {i === 1 && s.favorites.length > 0 && (
-                  <span className="nav-count">{s.favorites.length}</span>
-                )}
-              </button>
-            ))}
-          </nav>
           <div className="actions">
             {themeButton}
             {balance}
@@ -555,6 +540,23 @@ function App() {
           </div>
         </div>
       </header>
+      <nav aria-label="Основные разделы">
+        {nav.map(([title, I], i) => (
+          <button
+            key={title}
+            aria-current={page === i ? "page" : undefined}
+            onClick={() => visit(i)}
+          >
+            <I size={19} aria-hidden="true" />
+            <span className="nav-label">{title}</span>
+            {i === 1 && s.favorites.length > 0 && (
+              <span className="nav-count">
+                {s.favorites.length > 99 ? "99+" : s.favorites.length}
+              </span>
+            )}
+          </button>
+        ))}
+      </nav>
       <main className="wrap">
         {page === 0 && (
           <section className="hero">
@@ -1087,7 +1089,7 @@ function App() {
                   label={p.title}
                   detail={
                     p.desc +
-                    (p.fox ? " · FoxReload +" + p.fox.markup + "%" : "") +
+                    (p.fox ? " · " + (p.fox.provider || "FoxReload") + " +" + p.fox.markup + "%" : "") +
                     (p.fox?.mode === "stock"
                       ? " · Склад " + p.available + " шт."
                       : "") +

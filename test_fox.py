@@ -5,6 +5,7 @@ from fox import Fox,advance,RemoteError,product,quote,note_for
 
 class FakeFox(Fox):
     def __init__(self):
+        super().__init__(None)
         self.raw=dict(id="product_test",deliveryType="code",name="Steam sample",
             price="100.00",currency="rub",quantity=20)
         self.calls=[]
@@ -223,3 +224,98 @@ class Fulfillment(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(RemoteError):
                 await api.api("/orders/",post=post)
             self.assertEqual(api.send.await_count,1)
+
+
+    def add_supplier(self, total="80", qty=1):
+        from unittest.mock import AsyncMock
+        from fox import Offer
+        api = AsyncMock()
+        api.offer.return_value = Offer("steam-ru", "rub", qty, total, "code", [])
+        self.fox.register("Second", api, {"product_test": "steam-ru"})
+        return api
+
+    async def test_best_offer_and_pinned_fulfillment(self):
+        from fox import finish
+        api = self.add_supplier()
+        # A new wholesale price must be reconfirmed before debiting Stars.
+        with self.assertRaises(Invalid):
+            await self.fox.prepare(self.s, 2, "buy", self.buy)
+        state = self.s.state(2)
+        self.assertEqual(state["balance"], 200)
+        self.assertEqual(state["products"][0]["price"], 77)
+        self.assertNotIn("offers", state["products"][0]["fox"])
+        cfg = self.s.state(1)["products"][0]["fox"]
+        self.assertEqual([o["provider"] for o in cfg["offers"]], ["Second", "FoxReload"])
+        self.buy.update(version=2, price=77, _quoted={"provider": "FoxReload"})
+        await self.fox.prepare(self.s, 2, "buy", self.buy)
+        self.s.action(2, "buy", self.buy)
+        order = self.s.state(1)["allOrders"][0]
+        self.assertEqual((order["provider"], order["supplier"]), ("Second", "steam-ru"))
+        self.fox.raw["price"] = "50"
+        api.advance.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            await self.tick()
+        registered = self.fox.providers.pop("Second")
+        with self.assertRaises(Invalid):
+            await self.tick()
+        self.fox.providers["Second"] = registered
+        api.advance.side_effect = lambda shop, job, cfg: finish(shop, job["number"], "done", "CODE")
+        await self.tick()
+        self.assertEqual([call.args[1]["idem"] for call in api.advance.await_args_list],
+                         [order["idem"], order["idem"]])
+        self.assertIsNone(self.fox.latest)
+        self.assertEqual(self.s.state(2)["orders"][0]["delivery"], "CODE")
+        self.assertEqual(self.s.state(2)["balance"], 123)
+
+    async def test_incompatible_offers_and_ties(self):
+        from dataclasses import replace
+        api = self.add_supplier()
+        original = api.offer.return_value
+        for changes in (dict(currency="usd"), dict(qty=2), dict(sku="other"),
+                        dict(total="0"), dict(total="100"), dict(total="101"),
+                        dict(delivery_type="esim"), dict(fields=[{"name":"email"}])):
+            with self.subTest(changes=changes):
+                api.offer.return_value = replace(original, **changes)
+                cfg = await self.fox.pricing(self.p["fox"])
+                self.assertEqual(cfg["provider"], "FoxReload")
+        api.offer.side_effect = TimeoutError
+        self.assertEqual((await self.fox.pricing(self.p["fox"]))["provider"], "FoxReload")
+        self.fox.raw["quantity"] = 0
+        with self.assertRaises(Invalid):
+            await self.fox.prepare(self.s, 2, "buy", self.buy)
+        self.assertEqual(self.s.state(2)["balance"], 200)
+        self.assertFalse(self.s.state(2)["orders"])
+
+    async def test_equal_cost_switch_before_order(self):
+        self.add_supplier("100")
+        self.fox.raw["quantity"] = 0
+        await self.buy_one()
+        self.assertEqual(self.s.state(1)["allOrders"][0]["provider"], "Second")
+
+    async def test_stock_confirms_supplier_and_full_lot(self):
+        api = self.add_supplier("150", qty=2)
+        bill = await self.stock_quote(2)
+        api.offer.assert_awaited_with("steam-ru", "rub", 2)
+        self.assertEqual((bill["provider"], bill["total"]), ("Second", "150.0000"))
+        self.fox.raw["price"] = "75"
+        with self.assertRaises(Invalid):
+            await self.fox.prepare(self.s, 1, "foxStockBuy", bill)
+        self.assertFalse(self.s.stock_job(1))
+        self.fox.raw["price"] = "100"
+        await self.fox.prepare(self.s, 1, "foxStockBuy", bill)
+        self.assertEqual(self.s.state(1)["products"][0]["restock"]["provider"], "Second")
+        await self.tick()
+        api.advance.assert_awaited_once()
+        self.assertIsNone(self.fox.latest)
+
+    async def test_legacy_job_defaults_to_fox(self):
+        import json
+        await self.buy_one()
+        cfg = json.loads(self.s.one("SELECT config FROM fox_jobs")[0])
+        for key in ("provider", "sku", "offers"):
+            cfg.pop(key)
+        with self.s.db:
+            self.s.db.execute("UPDATE fox_jobs SET config=?", (json.dumps(cfg),))
+        self.add_supplier()
+        await self.tick()
+        self.assertEqual(self.fox.latest["items"][0]["itemId"], "product_test")

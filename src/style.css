@@ -28,6 +28,7 @@
   box-shadow: 0 14px 34px #3156e966;
 }
 .app {
+  --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px), var(--tg-content-safe-area-inset-bottom, 0px));
   --bg: #0c0e14;
   --panel: #171a23;
   --soft: #222633;
@@ -189,10 +190,6 @@ footer,
   gap: 9px;
   white-space: nowrap;
 }
-nav {
-  gap: 7px;
-}
-nav button,
 .cats button {
   height: 41px;
   padding: 0 16px;
@@ -200,16 +197,6 @@ nav button,
   font-weight: 700;
   font-size: 14px;
   white-space: nowrap;
-}
-nav button {
-  color: var(--muted);
-}
-nav button[aria-current] {
-  background: var(--tint);
-  color: var(--link);
-}
-nav button:last-child {
-  display: none;
 }
 .actions,
 .tools {
@@ -532,7 +519,6 @@ footer {
   }
   .row:hover,
   .icon:hover,
-  nav button:not([aria-current]):hover,
   .cats button[aria-pressed="false"]:hover,
   .quick button[aria-pressed="false"]:hover {
     background: var(--soft);
@@ -737,7 +723,7 @@ textarea {
 }
 .toast {
   position: fixed;
-  bottom: 15%;
+  bottom: max(15%, calc(96px + var(--safe-bottom)));
   left: 50%;
   transform: translateX(-50%);
   width: max-content;
@@ -756,13 +742,6 @@ textarea {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 15px;
   }
-  nav {
-    gap: 2px;
-  }
-  nav button {
-    padding: 0 10px;
-    font-size: 13px;
-  }
   .hero img {
     right: 4%;
   }
@@ -780,37 +759,6 @@ textarea {
   }
 }
 @media (max-width: 870px) {
-  nav {
-    position: fixed;
-    bottom: 0;
-    left: 0;
-    right: 0;
-    z-index: 5;
-    justify-content: space-around;
-    background: var(--panel);
-    border-top: 1px solid var(--line);
-    padding: 7px 0 calc(7px + env(safe-area-inset-bottom));
-  }
-  nav button,
-  nav button:last-child {
-    display: flex;
-    flex-direction: column;
-    font-size: 11px;
-    gap: 5px;
-    width: 24%;
-    height: 50px;
-    padding: 0;
-  }
-  nav button[aria-current] {
-    background: transparent;
-  }
-  nav button svg {
-    width: 21px;
-    height: 21px;
-  }
-  .app {
-    padding-bottom: calc(65px + env(safe-area-inset-bottom));
-  }
   .hero img {
     right: 1%;
   }
@@ -1025,7 +973,7 @@ textarea {
     border-radius: 23px 23px 0 0;
   }
   .content {
-    padding: 20px 19px calc(24px + env(safe-area-inset-bottom));
+    padding: 20px 19px calc(24px + var(--safe-bottom));
   }
   .panel {
     padding: 12px;
@@ -1319,9 +1267,6 @@ dialog[open] {
   header {
     position: relative;
   }
-  nav {
-    box-shadow: 0 -12px 35px #0000001f;
-  }
 }
 @media (min-width: 1180px) {
   .wrap {
@@ -1330,10 +1275,6 @@ dialog[open] {
   }
   .bar {
     height: 82px;
-  }
-  nav button {
-    height: 46px;
-    padding-inline: 18px;
   }
   .hero {
     height: 272px;
@@ -1424,12 +1365,27 @@ dialog[open] {
   font-weight: 800;
 }
 
+.offers {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--bg);
+  font-size: 13px;
+}
+.offers .line:first-of-type {
+  color: var(--link);
+}
+.offers b {
+  white-space: nowrap;
+}
+
 /* Floating bottom navigation for every viewport */
 nav {
   position: fixed;
   left: 50%;
-  bottom: max(18px, env(safe-area-inset-bottom));
-  z-index: 20;
+  bottom: calc(18px + var(--safe-bottom));
+  z-index: 6;
   display: flex;
   gap: 5px;
   padding: 7px;
@@ -1440,8 +1396,7 @@ nav {
   backdrop-filter: blur(22px) saturate(1.45);
   transform: translateX(-50%);
 }
-nav button,
-nav button:last-child {
+nav button {
   display: inline-flex;
   position: relative;
   height: 48px;
@@ -1472,7 +1427,10 @@ nav button:not([aria-current]):hover {
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
-  margin-left: -2px;
+  position: absolute;
+  top: -4px;
+  right: -2px;
+  box-shadow: 0 0 0 2px var(--panel);
   border-radius: 999px;
   background: #ff456f;
   color: white;
@@ -1480,7 +1438,7 @@ nav button:not([aria-current]):hover {
   line-height: 1;
 }
 .app {
-  padding-bottom: 94px;
+  padding-bottom: calc(100px + var(--safe-bottom));
 }
 @media (max-width: 870px) {
   nav {
@@ -1489,12 +1447,11 @@ nav button:not([aria-current]):hover {
     bottom: 0;
     justify-content: space-around;
     gap: 3px;
-    padding: 7px 7px calc(7px + env(safe-area-inset-bottom));
+    padding: 7px 7px calc(7px + var(--safe-bottom));
     border-radius: 22px 22px 0 0;
     transform: none;
   }
-  nav button,
-  nav button:last-child {
+  nav button {
     flex: 1;
     min-width: 0;
     height: 50px;
@@ -1503,7 +1460,20 @@ nav button:not([aria-current]):hover {
     gap: 4px;
     font-size: 10px;
   }
+  nav button svg {
+    width: 21px;
+    height: 21px;
+  }
+  .nav-count {
+    top: 0;
+    right: auto;
+    left: calc(50% + 6px);
+    height: 16px;
+    min-width: 16px;
+    padding: 0 4px;
+    font-size: 9px;
+  }
   .app {
-    padding-bottom: calc(76px + env(safe-area-inset-bottom));
+    padding-bottom: calc(76px + var(--safe-bottom));
   }
 }
