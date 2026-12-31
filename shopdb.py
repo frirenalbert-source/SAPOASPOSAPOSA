@@ -156,17 +156,10 @@ class Shop:
             self.db.execute("INSERT INTO fox_jobs(number,config,note,idem,created) VALUES(?,?,?,?,?)",
                 (n, json.dumps(config), json.dumps({"login": login}), "twine-"+secrets.token_hex(16), now()))
 
-    def state(self, uid):
-        admin=self.is_admin(uid)
-        user=dict(self.one("SELECT id,name,balance FROM users WHERE id=?",uid))
-        state=dict(**user,admin=admin,
-            products=self.rows("SELECT * FROM products ORDER BY id" if admin else
-                "SELECT id,title,desc,cat,kind,price,active,version,fox FROM products WHERE active=1 ORDER BY id"),
-            favorites=[r[0] for r in self.db.execute("SELECT id FROM favorites WHERE uid=?",(uid,))],
-            orders=self.rows("SELECT number,title,desc,kind,price,time,status,recipient,delivery FROM orders WHERE uid=? ORDER BY number DESC",uid),
-            payments=self.rows("SELECT amount,label,time FROM ledger WHERE uid=? AND amount>0 ORDER BY id DESC",uid),
-            tickets=self.rows("SELECT * FROM tickets WHERE uid=? ORDER BY id DESC",uid))
-        for product in state["products"]:
+    def catalog(self, *, admin=False):
+        products=self.rows("SELECT * FROM products ORDER BY id" if admin else
+            "SELECT id,title,desc,cat,kind,price,active,version,fox FROM products WHERE active=1 ORDER BY id")
+        for product in products:
             if product["fox"]:
                 info=json.loads(product["fox"])
                 product["fox"]=info if admin else {"fields":info["fields"],"deliveryType":info["deliveryType"]}
@@ -177,6 +170,16 @@ class Shop:
                         status=dict(job)
                         cfg=json.loads(status.pop("config"))
                         product["restock"]=dict(status,provider=cfg.get("provider","FoxReload"),qty=cfg["qty"],total=cfg["total"],currency=cfg["currency"])
+        return products
+
+    def state(self, uid, *, customer_only=False):
+        admin=not customer_only and self.is_admin(uid)
+        user=dict(self.one("SELECT id,name,balance FROM users WHERE id=?",uid))
+        state=dict(**user,admin=admin,products=self.catalog(admin=admin),
+            favorites=[r[0] for r in self.db.execute("SELECT id FROM favorites WHERE uid=?",(uid,))],
+            orders=self.rows("SELECT number,title,desc,kind,price,time,status,recipient,delivery FROM orders WHERE uid=? ORDER BY number DESC",uid),
+            payments=self.rows("SELECT amount,label,time FROM ledger WHERE uid=? AND amount>0 ORDER BY id DESC",uid),
+            tickets=self.rows("SELECT * FROM tickets WHERE uid=? ORDER BY id DESC",uid))
         if admin:
             state.update(allOrders=self.rows("""SELECT orders.*,fox_jobs.phase,fox_jobs.remote,fox_jobs.issue,fox_jobs.idem,
                 coalesce(json_extract(fox_jobs.config,'$.provider'),'FoxReload') AS provider,

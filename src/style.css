@@ -1612,3 +1612,54 @@ nav button:not([aria-current]):hover {
   .steam-card span span { font-size: 11px; }
   .content .quick button { font-size: 13px; }
 }
+/* Standard browser header, without Telegram's overlay controls. */
+.website .mobile-title { display: none; }
+.website .logo { display: inline-flex; }
+.website .bar .actions { width: auto; }
+.website .web-signin { min-height: 42px; }
+.website footer a, .web-login a, .web-invoice {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  color: inherit;
+  text-decoration: none;
+}
+.web-login {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.web-login .secondary { color: var(--link); }
+.web-login input { letter-spacing: .3em; font-weight: 800; text-align: center; }
+.web-login [role="alert"] { color: var(--link); }
+.website .web-invoice { color: white; }
+.web-guide { margin-top: 30px; }
+.web-guide .panel {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  margin-top: 16px;
+  padding: 24px;
+  gap: 24px;
+}
+.web-guide strong { display: block; margin: 8px 0 4px; font-size: 17px; }
+.web-guide p { color: var(--muted); font-size: 14px; }
+.web-guide svg { color: var(--link); }
+@media (max-width: 380px) {
+  .website .hero button { font-size: 12px; padding: 0 8px; gap: 4px; }
+}
+@media (max-width: 870px), (pointer: coarse) and (orientation: landscape) {
+  .website { --safe-top: var(--system-top); }
+  .website header { padding-top: var(--safe-top); position: sticky; }
+  .website .bar { height: 66px; }
+  .website .web-signin { padding: 8px 14px; min-height: 38px; }
+  .website .logo { font-size: 17px; }
+  .website .logo svg { width: 30px; }
+}
+@media (max-width: 520px) {
+  .website .bar:has(.balance) .logo { font-size: 0; gap: 0; }
+  .website .bar:has(.balance) .actions { margin-left: auto; }
+  .website .bar .actions { gap: 6px; }
+  .website .web-signin { font-size: 14px; }
+  .website .bar .balance .money { font-size: 14px; }
+}

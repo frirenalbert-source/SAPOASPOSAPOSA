@@ -32,13 +32,13 @@ import {
   Sparkles,
   RefreshCw,
   Maximize2,
+  LogOut,
 } from "lucide-react";
-import "@fontsource-variable/manrope";
-import "./style.css";
 import { FazerPicker, FoxPicker, Pricing, Recipient, Stock } from "./Fox";
 import gift from "./gift.png";
 import { Art, Star, styles } from "./art";
-import { categories, request, rubles } from "./store";
+import { categories, request, rubles, website } from "./store";
+import { Login, BrowserInvoice } from "./Browser";
 import { SteamCard, SteamForm, SteamSettings } from "./Steam";
 
 const nav = [
@@ -63,6 +63,8 @@ const fmt = (n) => n.toLocaleString("ru-RU");
 const stamp = (t) =>
   new Date(t).toLocaleString("ru", { dateStyle: "short", timeStyle: "short" });
 const titles = {
+  login: "Вход через Telegram",
+  invoice: "Оплата в Telegram",
   wallet: "Пополнить баланс",
   steam: "Пополнение Steam",
   steamSettings: "Steam по логину",
@@ -117,6 +119,8 @@ function telegramLayout() {
 
 function App() {
   const [s, set] = useState(null);
+  const [invoice, setInvoice] = useState(null);
+  const destination = useRef(null);
   const [error, setError] = useState("Подключение…"),
     busy = useRef(false),
     revision = useRef(0);
@@ -173,6 +177,17 @@ function App() {
     say(t);
     timer.current = setTimeout(() => say(""), 2800);
   }
+  function signIn(next) {
+    destination.current = next;
+    open("login");
+  }
+  function signedIn(next) {
+    revision.current++;
+    set(next);
+    back();
+    destination.current?.();
+    destination.current = null;
+  }
   function visit(i) {
     go(i);
     filter(0);
@@ -191,6 +206,15 @@ function App() {
     revision.current++;
     try {
       let next = await request(action, data);
+      if (action === "logout") {
+        location.reload();
+        return;
+      }
+      if (website && next.invoice) {
+        setInvoice({ ...next, amount: data.amount, until: Date.now() + 900000 });
+        open("invoice");
+        return;
+      }
       if (next.invoice) {
         const status = await new Promise((resolve) =>
           window.Telegram.WebApp.openInvoice(next.invoice, resolve),
@@ -238,6 +262,7 @@ function App() {
     };
   }, [modal]);
   useEffect(() => {
+    if (website) return;
     const t = window.Telegram?.WebApp;
     t?.ready();
     t?.expand();
@@ -264,6 +289,7 @@ function App() {
     };
   }, []);
   useEffect(() => {
+    if (website) return;
     const t = window.Telegram?.WebApp;
     const b = t?.BackButton;
     if (!b) return;
@@ -274,6 +300,7 @@ function App() {
     return () => b.offClick(handler);
   }, [page, modal]);
   useEffect(() => {
+    if (website) return;
     const t = window.Telegram?.WebApp;
     const colors = { night: "#0c0e14", light: "#f4f6fb", iris: "#140c20" };
     try {
@@ -323,7 +350,7 @@ function App() {
       aria-label="Личный кабинет"
       onClick={() => visit(3)}
     >
-      {s.name[0]}
+      {s.name?.[0]}
     </button>
   );
   const themeButton = (
@@ -544,15 +571,18 @@ function App() {
     </div>
   );
   return (
-    <div className="app" data-theme={theme} data-fullscreen={fullscreen} style={insets}>
+    <div className={website ? "app website" : "app"} data-theme={theme} data-fullscreen={fullscreen} style={insets}>
       <div className="mobile-title">{brand}</div>
       <header>
         <div className="wrap bar">
           <button className="logo" onClick={() => visit(0)}>{brand}</button>
           <div className="actions">
             {themeButton}
-            {balance}
-            {avatar}
+            {s.guest ? (
+              <button className="primary web-signin" onClick={() => signIn()}>
+                <Send size={17} /> Войти
+              </button>
+            ) : <>{balance}{avatar}</>}
           </div>
         </div>
       </header>
@@ -561,7 +591,7 @@ function App() {
           <button
             key={title}
             aria-current={page === i ? "page" : undefined}
-            onClick={() => visit(i)}
+            onClick={() => s.guest && i ? signIn(() => visit(i)) : visit(i)}
           >
             <I size={19} aria-hidden="true" />
             <span className="nav-label">{title}</span>
@@ -579,6 +609,11 @@ function App() {
           <section className="hero">
             <img src={gift} alt="" />
             <div>
+              {s.guest ? <>
+                <h1>Цифровые товары</h1>
+                <p>Один баланс на сайте и в Telegram</p>
+                <button onClick={() => signIn()}>Войти через Telegram <ArrowUpRight size={18} /></button>
+              </> : <>
               <h1>Приглашай друзей</h1>
               <p>
                 Получай <b>5%</b> от их покупок на баланс
@@ -586,11 +621,22 @@ function App() {
               <button onClick={() => open("refer")}>
                 Пригласить <ArrowUpRight size={18} />
               </button>
+              </>}
             </div>
           </section>
           {s.steamEnabled && <SteamCard onClick={() => open("steam")} />}
           </div>
         )}
+        {website && page === 0 && !s.products.length ? (
+          <section className="web-guide">
+            <h2>Как купить</h2>
+            <div className="panel">
+              <div><Send /><strong>Войди через Telegram</strong><p>Получи одноразовый код у бота Twine Shop.</p></div>
+              <div><Wallet /><strong>Пополни баланс</strong><p>Оплати счёт звёздами. За 50 ⭐ на баланс поступит 60 ₽.</p></div>
+              <div><ShoppingBag /><strong>Подтверди заказ</strong><p>Проверь сумму и получателя. Статус появится в «Покупках».</p></div>
+            </div>
+          </section>
+        ) : <>
         <div className="heading">
           <h2>{nav[page][0]}</h2>
           {page < 2 && (
@@ -676,7 +722,7 @@ function App() {
                         p.title
                       }
                       aria-pressed={fav}
-                      onClick={() => run("favorite", p)}
+                      onClick={() => s.guest ? signIn(() => run("favorite", p)) : run("favorite", p)}
                     >
                       <Heart size={19} fill={fav ? "currentColor" : "none"} />
                     </button>
@@ -696,6 +742,7 @@ function App() {
                   ))}
           </>
         )}
+        </>}
         {page === 2 &&
           (records.length ? (
             <div className="panel">{records}</div>
@@ -740,6 +787,7 @@ function App() {
                 [Gift, "Пригласить друзей", () => open("refer")],
                 [Palette, "Оформление", () => open("style")],
                 [Headphones, "Поддержка", () => open("support")],
+                ...(website ? [[LogOut, "Выйти на этом устройстве", () => run("logout")]] : []),
                 ...(s.admin
                   ? [[ShieldCheck, "Админ-панель", () => open("admin")]]
                   : []),
@@ -751,7 +799,10 @@ function App() {
         )}
         <footer>
           Twine Shop
-          <button onClick={() => open("support")}>
+          {website && s.botName && <a href={"https://t.me/" + s.botName} target="_blank" rel="noopener noreferrer">
+            Telegram <ArrowUpRight size={14} />
+          </a>}
+          <button onClick={() => s.guest ? signIn(() => open("support")) : open("support")}>
             <Headphones size={17} />
             Поддержка
           </button>
@@ -781,6 +832,13 @@ function App() {
               <X size={22} />
             </button>
           </div>
+          {modal === "login" && <Login onSuccess={signedIn} />}
+          {modal === "invoice" && invoice && <BrowserInvoice invoice={invoice} onPaid={next => {
+            revision.current++;
+            set(next);
+            stackSet(a => a.slice(0, -2));
+            toast("Зачислено " + rubles(invoice.amount));
+          }} />}
           {modal === "style" &&
             <>
               {themes.map(([id, label, icon]) => (
@@ -850,7 +908,7 @@ function App() {
           )}
           {stack.includes("steam") && (
             <div className="steam-screen" hidden={modal !== "steam"}>
-              <SteamForm state={s} wallet={wallet} run={run}
+              <SteamForm state={s} wallet={wallet} run={run} loginRequired={() => signIn()}
                 done={() => { pick({ fox: true }); stackSet(["done"]); }} />
             </div>
           )}
@@ -895,7 +953,7 @@ function App() {
                   })
                 }
               >
-                Оплатить <Star /> {fmt(+amount || 0)}
+                {website ? "Создать счёт на" : "Оплатить"} <Star /> {fmt(+amount || 0)}
               </button>
             </>
           )}
@@ -904,6 +962,10 @@ function App() {
               <Art kind={item.kind} />
               <h3>{item.title}</h3>
               <p>{item.desc}</p>
+              {s.guest ? <>
+                <div className="line">Стоимость <Money value={item.price} /></div>
+                <button className="primary" onClick={() => signIn()}>Войти для покупки</button>
+              </> : <>
               {item.fox ? (
                 <Recipient
                   fields={item.fox.fields}
@@ -970,6 +1032,7 @@ function App() {
                   Купить за <Money value={item.price} />
                 </button>
               )}
+              </>}
             </>
           )}
           {modal === "done" && (

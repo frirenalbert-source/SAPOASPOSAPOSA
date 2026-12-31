@@ -26,7 +26,7 @@ export function SteamCard({ onClick }) {
   );
 }
 
-export function SteamForm({ state, wallet, run, done }) {
+export function SteamForm({ state, wallet, run, done, loginRequired }) {
   const [currency, setCurrency] = useState("RUB");
   const [login, setLogin] = useState("");
   const [amount, setAmount] = useState("");
@@ -40,6 +40,7 @@ export function SteamForm({ state, wallet, run, done }) {
   async function check(e) {
     e.preventDefault();
     if (busy || !valid) return;
+    if (state.guest) return loginRequired();
     setBusy(true);
     setError("");
     try {
@@ -118,7 +119,7 @@ export function SteamForm({ state, wallet, run, done }) {
         <small>Допустимо от {fmt(min)} до {fmt(max)} {symbol}</small>}
       {error && <p role="alert">{error}</p>}
       <button className="primary" type="submit" disabled={!valid || busy}>
-        {busy ? "Проверяем логин…" : "Проверить и узнать цену"}
+        {busy ? "Проверяем логин…" : state.guest ? "Войти для проверки" : "Проверить и узнать цену"}
       </button>
       <small>Сначала покажем цену в рублях. Списание только после подтверждения.</small>
     </form>

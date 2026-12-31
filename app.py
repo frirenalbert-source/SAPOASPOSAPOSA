@@ -1,4 +1,4 @@
-"""Single-process Twine Shop service. Public HTTP only serves the bundle and signed API."""
+"""Twine Shop storefront, Telegram Mini App and order worker."""
 import asyncio
 import json
 import logging
@@ -20,6 +20,7 @@ import aiohttp
 import fox
 import fazer
 import steam
+from web_login import BrowserLogin, same_origin
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("twine")
@@ -64,20 +65,34 @@ def verify(token, data):
 
 def routes(shop, runtime):
     app=web.Application(client_max_size=16384)
+    login = runtime["login"] = BrowserLogin()
     async def index(request):
-        return web.FileResponse(DIST/"index.html",headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer"})
+        return web.FileResponse(DIST/"index.html",headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer",
+            "Content-Security-Policy":"frame-ancestors 'self' https://web.telegram.org https://*.telegram.org"})
 
     async def health(request):
         return web.json_response({"store":True,"bot":bool(runtime.get("bot")),"instance":runtime.get("instance")},headers={"Cache-Control":"no-store"})
 
+    def storefront():
+        return dict(steamEnabled=bool(shop.steam_settings()["enabled"] and fox.key()),
+                    steamLimits=steam.LIMITS, botName=runtime.get("name"))
+
+    async def catalog(request):
+        return web.json_response(dict(**storefront(), guest=True, products=shop.catalog(),
+                                      favorites=[], orders=[], tickets=[], payments=[]),
+                                 headers={"Cache-Control":"no-store"})
+
     async def api(request):
         def answer(data, status=200):
             return web.json_response(data,status=status,headers={"Cache-Control":"no-store"})
+        browser = request.path == "/web"
+        if browser and not same_origin(request, runtime):
+            return answer({"error":"Открой сайт магазина по основной ссылке"},403)
         bot=runtime.get("bot")
         if not bot or not OWNER:
             return answer({"error":"Магазин подключается к Telegram"},503)
         try:
-            u=verify(bot.token,request.headers.get("X-Telegram-Init-Data",""))
+            u=login.current(request) if browser else verify(bot.token,request.headers.get("X-Telegram-Init-Data",""))
         except Invalid as exc:
             return answer({"error":str(exc)},401)
         try:
@@ -87,7 +102,31 @@ def routes(shop, runtime):
             action=data.get("action")
             p=data.get("data",{})
             require(isinstance(p,dict) and isinstance(action,str))
-            shop.register(u.id,u.first_name)
+            if browser:
+                if action == "begin":
+                    response = answer({})
+                    link = login.begin(response, runtime["name"])
+                    response.text = json.dumps({"link":link})
+                    return response
+                if action == "login":
+                    response = answer({"ok":True})
+                    user = login.complete(request, response, p.get("code"))
+                    shop.register(user.id, user.first_name)
+                    return response
+                if action == "logout":
+                    response = answer({"ok":True})
+                    login.logout(request, response)
+                    return response
+                if not u:
+                    if action == "state":
+                        return await catalog(request)
+                    return answer({"error":"Войди через Telegram"},401)
+                require(action in {"state","favorite","buy","topup","ticket","redeem","steamQuote","steamBuy"},
+                        "Доступ закрыт")
+                if action != "state":
+                    require(data.get("account") == u.id, "Аккаунт изменился. Обнови страницу")
+            else:
+                shop.register(u.id,u.first_name)
             if action!="state":
                 if action.startswith("fox") or action in ("save","buy"):
                     result=await runtime["fox"].prepare(shop,u.id,action,p)
@@ -113,12 +152,10 @@ def routes(shop, runtime):
                     except Exception:
                         return answer({"error":"Не удалось создать счёт Telegram"},502)
                     return answer({"invoice":url,"payload":payload})
-            state=shop.state(u.id)
-            settings = shop.steam_settings()
-            state["steamEnabled"] = bool(settings["enabled"] and fox.key())
-            state["steamLimits"] = steam.LIMITS
+            state=shop.state(u.id, customer_only=browser)
+            state.update(storefront())
             if state["admin"]:
-                state["steamSettings"] = settings
+                state["steamSettings"] = shop.steam_settings()
                 state["foxConfigured"]=bool(fox.key())
                 state["fazerConfigured"]=bool(fazer.key())
             state["invite"]="https://t.me/"+runtime["name"]+"?start=r"+str(u.id)
@@ -140,8 +177,10 @@ def routes(shop, runtime):
 
     app.router.add_get("/",index)
     app.router.add_get("/health",health)
+    app.router.add_get("/catalog",catalog)
     app.router.add_static("/assets",DIST/"assets",show_index=False)
     app.router.add_post("/api",api)
+    app.router.add_post("/web",api)
     return app
 
 
@@ -199,6 +238,17 @@ async def telegram(shop,runtime):
     @dp.message(CommandStart())
     async def start(m):
         if m.chat.type!="private":
+            return
+        web_start = re.fullmatch(r"/start web_([a-zA-Z0-9_-]{24})", m.text or "")
+        if web_start:
+            code = runtime["login"].issue(web_start[1], m.from_user)
+            if not code:
+                await m.answer("Ссылка уже использована или устарела. Запроси новую на сайте Twine Shop.")
+                return
+            host = urlsplit(runtime["url"]).hostname
+            await m.answer(f"Код входа в Twine Shop на {host}\n\n<code>{code}</code>\n\n"
+                           "Введи его на сайте в течение 5 минут. Никому не передавай код. "
+                           "Если ты не запрашивал вход, проигнорируй сообщение.", parse_mode="HTML")
             return
         ref=re.fullmatch(r"/start r([1-9][0-9]{0,15})",m.text or "")
         shop.register(m.from_user.id,m.from_user.first_name,int(ref[1]) if ref else None)
