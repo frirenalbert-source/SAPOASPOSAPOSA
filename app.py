@@ -72,7 +72,7 @@ def routes(shop, runtime):
                         return answer(result)
                 if action=="topup":
                     require(shop.one("SELECT 1 FROM products WHERE active=1"),"Пополнение откроется после публикации товаров")
-                if action!="foxRetry":
+                if action not in ("foxRetry","foxStockBuy"):
                     payload=shop.action(u.id,action,p)
                 if action=="topup":
                     try:
@@ -122,7 +122,7 @@ async def telegram(shop,runtime):
         if not url:
             await m.answer("Витрина подключается. Повтори /start через минуту.")
             return
-        await m.answer("Twine Shop · Цифровые товары",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+        await m.answer("Twine Shop · Цифровые товары\nЕсли ссылка устарела, отправь /start и открой новую кнопку.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="Открыть Twine Shop",web_app=WebAppInfo(url=url))]]))
 
     @dp.message(Command("paysupport","support"))
@@ -177,7 +177,8 @@ async def workers(app):
             except Exception as exc:
                 print("Twine",name,type(exc).__name__,"retry in 30s",flush=True)
             await asyncio.sleep(30)
-    client=aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar())
+    client=aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar(),
+        connector=aiohttp.TCPConnector(ttl_dns_cache=5,keepalive_timeout=10))
     runtime["fox"]=fox.Fox(client)
     tasks=[asyncio.create_task(supervise("bot",telegram,shop,runtime)),
            asyncio.create_task(supervise("orders",fox.worker,shop,runtime["fox"],runtime)),
@@ -202,6 +203,8 @@ async def check_fox(api):
                 try:
                     await api.api("/access/me")
                     print("Twine FoxReload: access verified",flush=True)
+                    result=await api.search({"query":"Steam","currency":"rub"})
+                    print("Twine FoxReload: catalog verified, matches",len(result["products"]),flush=True)
                 except Invalid as exc:
                     print("Twine FoxReload:",str(exc),flush=True)
                     await asyncio.sleep(90)

@@ -173,12 +173,146 @@ export function Pricing({ item, pick, toast }) {
           <b className="money">Продажа · {item.price} ⭐</b>
         </>
       )}
+      {f.deliveryType === "code" && !f.fields.length && (
+        <label>
+          Когда закупать
+          <select
+            disabled={busy}
+            value={f.mode || "direct"}
+            onChange={(e) =>
+              pick({ ...item, fox: { ...f, mode: e.target.value } })
+            }
+          >
+            <option value="direct">При покупке</option>
+            <option value="stock">Сначала со склада</option>
+          </select>
+        </label>
+      )}
       <small>
-        После публикации каждая покупка автоматически оплачивается с баланса
-        FoxReload. Если закупочная цена изменится, покупатель подтвердит новую
-        цену.
+        {f.mode === "stock"
+          ? "Готовые коды выдаются сразу. Если их не хватит, магазин закупит заказ в FoxReload. Для пополнения склада сохрани и открой карточку снова."
+          : "Магазин закупит товар с баланса FoxReload только после оплаты покупателем. Сохранение карточки бесплатно."}
       </small>
     </div>
+  );
+}
+
+export function Stock({ product, run, toast }) {
+  const [packs, change] = useState("1"),
+    [quote, setQuote] = useState(null),
+    [busy, wait] = useState(false);
+  const last = product.restock,
+    pending = last?.status === "pending";
+  async function calculate() {
+    wait(true);
+    try {
+      setQuote(
+        await request("foxStockQuote", {
+          id: product.id,
+          version: product.version,
+          packs: Number(packs),
+        }),
+      );
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      wait(false);
+    }
+  }
+  async function confirm() {
+    wait(true);
+    try {
+      await run("foxStockBuy", quote, () => {
+        setQuote(null);
+        toast("Закупка в очереди");
+      });
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <section className="fox-panel">
+      <b>Склад · {product.available} шт.</b>
+      <small>
+        Хватит на {Math.floor(product.available / product.fox.qty)} покупок по{" "}
+        {product.fox.qty} шт.
+      </small>
+      {last && (
+        <>
+          <small>
+            Закупка №{last.number} · {last.qty} шт. · {last.total}{" "}
+            {last.currency.toUpperCase()} ·{" "}
+            {
+              {
+                done: "Получено",
+                cancelled: "Отменено",
+                pending: "В обработке",
+              }[last.status]
+            }
+          </small>
+          {last.remote && <small>{last.remote}</small>}
+          {last.issue && <small role="alert">{last.issue}</small>}
+        </>
+      )}
+      {pending ? (
+        <button
+          onClick={() =>
+            run("foxRetry", { number: last.number }, () =>
+              toast("Проверка запланирована"),
+            )
+          }
+        >
+          Проверить статус
+        </button>
+      ) : (
+        product.fox.mode === "stock" && (
+          <>
+            <label>
+              На сколько покупок пополнить
+              <input
+                type="number"
+                min="1"
+                max="50"
+                value={packs}
+                disabled={busy}
+                onChange={(e) => {
+                  change(e.target.value);
+                  setQuote(null);
+                }}
+              />
+            </label>
+            {!quote ? (
+              <button
+                disabled={
+                  busy || !Number.isInteger(+packs) || +packs < 1 || +packs > 50
+                }
+                onClick={calculate}
+              >
+                {busy ? "Проверяем цену…" : "Рассчитать закупку"}
+              </button>
+            ) : (
+              <>
+                <small>
+                  {product.title} · {quote.qty} шт. Коды поступят на склад.
+                  Деньги спишутся с баланса FoxReload сразу после подтверждения.
+                </small>
+                <button className="primary" disabled={busy} onClick={confirm}>
+                  {busy
+                    ? "Отправляем…"
+                    : "Закупить за " +
+                      quote.total +
+                      " " +
+                      quote.currency.toUpperCase()}
+                </button>
+                <button disabled={busy} onClick={() => setQuote(null)}>
+                  Отмена
+                </button>
+              </>
+            )}
+          </>
+        )
+      )}
+    </section>
   );
 }
 

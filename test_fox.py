@@ -134,3 +134,92 @@ class Fulfillment(unittest.IsolatedAsyncioTestCase):
         fields=product(dict(self.fox.raw,deliveryType="direct_topup",requiredNoteFields=["player_id"],
             noteFieldTypes={"player_id":"integer"}))["fields"]
         self.assertEqual(note_for(fields,{"player_id":"123","extra":"unwanted"}),{"player_id":123})
+
+    async def stock_quote(self,packs=1):
+        self.p["fox"]["mode"]="stock"
+        self.p.update(id=1,version=1)
+        await self.fox.prepare(self.s,1,"save",self.p)
+        self.s.action(1,"save",self.p)
+        self.buy["version"]=2
+        return await self.fox.prepare(self.s,1,"foxStockQuote",dict(id=1,version=2,packs=packs))
+
+    async def test_stock_then_direct(self):
+        bill=await self.stock_quote()
+        self.assertFalse(self.s.stock_job(1))
+        for _ in range(2):
+            await self.fox.prepare(self.s,1,"foxStockBuy",bill)
+        await self.tick()
+        await self.tick()
+        self.fox.status="completed"
+        await self.tick()
+        self.assertEqual(self.fox.pays,1)
+        self.assertEqual(self.s.available(1),1)
+        self.assertFalse(self.s.state(1)["allOrders"])
+        self.assertNotIn("available",self.s.state(2)["products"][0])
+        self.assertNotIn("TEST-CODE",str(self.s.state(1)))
+        self.fox.calls.clear()
+        await self.buy_one()
+        self.assertFalse(self.fox.calls)
+        self.assertEqual(self.s.available(1),0)
+        self.assertEqual(self.s.state(2)["orders"][0]["delivery"],"TEST-CODE")
+        self.assertEqual(self.s.state(1)["balance"],4)
+        self.buy["request"]="next"
+        await self.fox.prepare(self.s,2,"buy",self.buy)
+        self.s.action(2,"buy",self.buy)
+        self.assertEqual(self.s.state(2)["balance"],8)
+        self.assertEqual(self.s.state(2)["orders"][0]["status"],"pending")
+        self.assertEqual(self.fox.calls,["/products/product_test"])
+        self.assertEqual(self.s.one("SELECT count(*) FROM fox_jobs WHERE phase='queued'")[0],1)
+
+    async def test_stock_guard(self):
+        bill=await self.stock_quote(2)
+        self.assertEqual(bill["total"],"200.0000")
+        for action in ("foxStockQuote","foxStockBuy"):
+            with self.assertRaises(Invalid):
+                await self.fox.prepare(self.s,2,action,bill)
+        self.fox.raw["price"]="101"
+        with self.assertRaises(Invalid):
+            await self.fox.prepare(self.s,1,"foxStockBuy",bill)
+        self.assertFalse(self.s.stock_job(1))
+        self.fox.raw["price"]="100"
+        await self.fox.prepare(self.s,1,"foxStockBuy",bill)
+        with self.assertRaises(Invalid):
+            await self.fox.prepare(self.s,1,"foxStockBuy",dict(bill,request="another"))
+        n=self.s.stock_job(1)["number"]
+        from fox import finish
+        for codes in [["a"],["a","a"]]:
+            with self.assertRaises(Invalid):
+                finish(self.s,n,"done",codes)
+            self.assertEqual(self.s.available(1),0)
+        finish(self.s,n,"done",["a","b"])
+        self.assertEqual(self.s.available(1),2)
+        self.s.register(3,"other")
+        with self.s.db:
+            self.s.credit(3,100,"test")
+        await self.buy_one()
+        await self.fox.prepare(self.s,3,"buy",self.buy)
+        self.s.action(3,"buy",self.buy)
+        self.assertEqual(self.s.state(2)["orders"][0]["delivery"],"a")
+        self.assertEqual(self.s.state(3)["orders"][0]["delivery"],"b")
+        self.assertEqual(self.s.available(1),0)
+
+    async def test_stock_refusal(self):
+        bill=await self.stock_quote()
+        await self.fox.prepare(self.s,1,"foxStockBuy",bill)
+        self.fox.reject=True
+        await self.tick()
+        self.assertEqual(self.s.stock_job(1)["status"],"cancelled")
+        self.assertEqual(self.s.available(1),0)
+        self.assertFalse(self.s.state(1)["payments"])
+
+    async def test_read_retry_only(self):
+        from unittest.mock import AsyncMock
+        api=Fox(None)
+        api.send=AsyncMock(side_effect=[RemoteError(503),RemoteError(0),{"ok":1}])
+        with patch("fox.asyncio.sleep",new_callable=AsyncMock):
+            self.assertEqual(await api.api("/access/me"),{"ok":1})
+        for status,post in [(401,False),(403,False),(503,True),(0,True)]:
+            api.send=AsyncMock(side_effect=RemoteError(status))
+            with self.assertRaises(RemoteError):
+                await api.api("/orders/",post=post)
+            self.assertEqual(api.send.await_count,1)

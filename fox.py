@@ -5,6 +5,7 @@ import math
 import os
 import re
 import secrets
+import socket
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, ROUND_CEILING
 from pathlib import Path
 
@@ -92,11 +93,11 @@ def note_for(fields,values):
 
 
 class RemoteError(Invalid):
-    def __init__(self,status,code=None):
+    def __init__(self,status,code=None,reason=None):
         self.status=status
         self.code=code
-        super().__init__({401:"FoxReload отклонил API-ключ",403:"Проверь права ключа и разрешённые IP",
-            404:"Товар или заказ не найден",422:"FoxReload не принял параметры",429:"Лимит запросов FoxReload"}.get(status,"Нет ответа FoxReload"))
+        super().__init__(reason or {0:"Сбой соединения с FoxReload",401:"FoxReload отклонил API-ключ",403:"Проверь права ключа и разрешённые IP",
+            404:"Товар или заказ не найден",422:"FoxReload не принял параметры",429:"Лимит запросов FoxReload"}.get(status,f"FoxReload вернул HTTP {status}"))
 
 
 class Fox:
@@ -104,21 +105,43 @@ class Fox:
         self.client=client
 
     async def api(self,path,currency="rub",params=None,body=None,post=False):
+        # Retry only reads. Creation and payment use durable reconciliation instead.
+        for attempt in range(3):
+            try:
+                return await self.send(path,currency,params,body,post)
+            except RemoteError as exc:
+                if exc.status not in (0,408,500,502,503,504,520,521,522,523,524,525,526):
+                    raise
+                print("Twine FoxReload:",str(exc),"attempt",attempt+1,flush=True)
+                if post or attempt==2:
+                    raise
+                await asyncio.sleep(0.5*(attempt+1))
+
+    async def send(self,path,currency,params,body,post):
         token=key()
         require(token,"Добавь foxreload-key.txt в корень сервера")
         require(currency in ("rub","usd"),"Выбери RUB или USD")
         headers={"X-API-Key":token,"X-Currency":currency,"X-Language":"ru","Accept":"application/json"}
         try:
             async with self.client.request("POST" if post else "GET",BASE+path,params=params,
-                    json=body,headers=headers,allow_redirects=False,timeout=aiohttp.ClientTimeout(total=18)) as r:
+                    json=body,headers=headers,allow_redirects=False,timeout=aiohttp.ClientTimeout(total=18 if post else 8)) as r:
                 try:
                     data=json.loads(await r.read(),parse_float=str)
                 except (ValueError,UnicodeError):
+                    if r.status in (200,201):
+                        raise RemoteError(0,reason="FoxReload вернул ответ без JSON") from None
                     raise RemoteError(r.status) from None
                 if r.status not in (200,201):
                     raise RemoteError(r.status,data.get("code") if isinstance(data,dict) else None)
                 return data
-        except (aiohttp.ClientError,asyncio.TimeoutError):
+        except asyncio.TimeoutError:
+            raise RemoteError(0,reason="Истекло время ожидания FoxReload") from None
+        except aiohttp.ClientSSLError:
+            raise RemoteError(0,reason="Ошибка TLS при подключении к FoxReload") from None
+        except aiohttp.ClientConnectorError as exc:
+            reason="Не удалось найти адрес FoxReload в DNS" if isinstance(exc.os_error,socket.gaierror) else "Не удалось подключиться к FoxReload"
+            raise RemoteError(0,reason=reason) from None
+        except aiohttp.ClientError:
             raise RemoteError(0) from None
 
     async def search(self,p):
@@ -149,14 +172,39 @@ class Fox:
                 "Недостаточно товара или неверное количество")
         require(current["deliveryType"]==p["deliveryType"] and current["fields"]==p["fields"],"Условия выдачи изменились. Выбери товар заново")
         require(current["deliveryType"]!="esim" or qty==1,"Для eSIM выбери одну позицию")
+        mode=p.get("mode","direct")
+        require(mode=="direct" or (mode=="stock" and current["deliveryType"]=="code" and not current["fields"]),
+                "Склад доступен только для кодов без данных получателя")
         total,price=quote(current["unit"],qty,p["rate"],p["markup"])
         return dict(supplier=pid,currency=currency,qty=qty,rate=str(decimal(p["rate"])),
             markup=str(decimal(p["markup"],"0","10000")),total=total,price=price,
-            unit=current["unit"],deliveryType=current["deliveryType"],fields=current["fields"])
+            unit=current["unit"],deliveryType=current["deliveryType"],fields=current["fields"],mode=mode)
+
+    async def replenish(self,shop,p,confirm):
+        item=number(p["id"])
+        version=number(p["version"])
+        row=shop.one("SELECT fox FROM products WHERE id=? AND version=?",item,version)
+        require(row and row["fox"],"Обнови карточку товара")
+        cfg=json.loads(row["fox"])
+        require(cfg.get("mode")=="stock","Сначала сохрани режим склада")
+        packs=number(p["packs"],1,50)
+        if confirm:
+            request=text(p["request"],80)
+            if shop.one("SELECT 1 FROM orders WHERE uid IS NULL AND request=?",request):
+                return
+        quote=await self.pricing(dict(cfg,qty=cfg["qty"]*packs))
+        if not confirm:
+            return dict(id=item,version=version,packs=packs,qty=quote["qty"],currency=quote["currency"],
+                        total=quote["total"],request=secrets.token_urlsafe(24))
+        require(p["total"]==quote["total"] and p["currency"]==quote["currency"] and p["qty"]==quote["qty"],
+                "Цена изменилась. Рассчитай закупку заново")
+        shop.restock(item,version,request,quote)
 
     async def prepare(self,shop,uid,action,p):
-        if action in ("foxCheck","foxSearch","foxQuote","save","foxRetry"):
+        if action in ("foxCheck","foxSearch","foxQuote","save","foxRetry","foxStockQuote","foxStockBuy"):
             require(uid==shop.owner,"Доступ закрыт")
+        if action in ("foxStockQuote","foxStockBuy"):
+            return await self.replenish(shop,p,action=="foxStockBuy")
         if action=="foxCheck":
             await self.api("/access/me")
             return {"ok":True}
@@ -166,21 +214,27 @@ class Fox:
             return await self.pricing(p)
         if action=="foxRetry":
             with shop.db:
-                require(shop.db.execute("""UPDATE fox_jobs SET due=0, issue='', attempts=0
-                    WHERE number=? AND phase!='closed'""",(number(p["number"]),)).rowcount)
+                shop.db.execute("""UPDATE fox_jobs SET due=0
+                    WHERE number=? AND phase!='closed'""",(number(p["number"]),))
             return
         if action=="save" and p.get("fox"):
             config=await self.pricing(p["fox"])
             require(config["price"]==p["price"] and config["total"]==p["fox"]["total"],"Цена изменилась. Пересчитай стоимость")
             p.update(fox=config,supplier=config["supplier"])
         if action=="buy":
+            p.pop("_quoted",None)
+            if shop.one("SELECT 1 FROM orders WHERE uid=? AND request=?",uid,text(p.get("request"),80)):
+                return
             row=shop.one("SELECT * FROM products WHERE id=? AND active",number(p.get("id")))
             require(row and row["version"]==p.get("version") and row["price"]==p.get("price"),"Обнови каталог")
             if row["fox"]:
                 require(shop.one("SELECT balance FROM users WHERE id=?",uid)[0]>=row["price"],"Недостаточно звёзд")
                 config=json.loads(row["fox"])
                 p["note"]=note_for(config["fields"],p.get("note",{}))
+                if config.get("mode")=="stock" and shop.available(row["id"])>=config["qty"]:
+                    return
                 current=await self.pricing(config)
+                p["_quoted"]=True
                 if current["total"]!=config["total"]:
                     with shop.db:
                         shop.db.execute("UPDATE products SET price=?,fox=?,version=version+1 WHERE id=? AND version=?",
@@ -272,7 +326,8 @@ async def advance(shop,fox,job):
             parts.extend(data)
             if cfg["deliveryType"]=="esim" and item.get("externalId"):
                 parts.append("ICCID "+item["externalId"])
-        finish(shop,n,"done","\n".join(parts) or "Пополнение выполнено")
+        stock=shop.one("SELECT uid FROM orders WHERE number=?",n)[0] is None
+        finish(shop,n,"done",parts if stock else ("\n".join(parts) or "Пополнение выполнено"))
         return
     require(status in ("paid","processing","active"),"Требуется проверка у поставщика")
     issue="Сверь оплату в FoxReload" if status=="active" and phase=="paying" else ""
@@ -288,8 +343,9 @@ async def worker(shop,fox,runtime):
         n=job["number"]
         try:
             await advance(shop,fox,job)
-            if shop.one("SELECT status FROM orders WHERE number=?",n)[0]!="pending" and runtime.get("bot"):
-                user=shop.one("SELECT uid FROM orders WHERE number=?",n)[0]
+            row=shop.one("SELECT status,uid FROM orders WHERE number=?",n)
+            if row["uid"] is not None and row["status"]!="pending" and runtime.get("bot"):
+                user=row["uid"]
                 try:
                     await runtime["bot"].send_message(user,f"Заказ №{n} обновлён. Результат в разделе «Покупки» Twine Shop.")
                 except Exception:

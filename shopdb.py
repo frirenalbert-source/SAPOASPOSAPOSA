@@ -49,6 +49,14 @@ def connect(path):
         config TEXT NOT NULL, note TEXT NOT NULL, idem TEXT NOT NULL UNIQUE, remote TEXT UNIQUE,
         phase TEXT DEFAULT 'queued', created INTEGER, due INTEGER DEFAULT 0,
         attempts INTEGER DEFAULT 0, issue TEXT DEFAULT '');
+    CREATE TABLE IF NOT EXISTS inventory(
+        id INTEGER PRIMARY KEY, item INTEGER NOT NULL REFERENCES products(id),
+        source INTEGER NOT NULL REFERENCES orders(number), code TEXT NOT NULL UNIQUE,
+        sold INTEGER REFERENCES orders(number));
+    CREATE INDEX IF NOT EXISTS available_codes ON inventory(item,id) WHERE sold IS NULL;
+    CREATE INDEX IF NOT EXISTS inventory_sales ON inventory(sold);
+    CREATE UNIQUE INDEX IF NOT EXISTS stock_request ON orders(request) WHERE uid IS NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS stock_pending ON orders(item) WHERE uid IS NULL AND status='pending';
     """)
     if "fox" not in {r[1] for r in db.execute("PRAGMA table_info(products)")}:
         db.execute("ALTER TABLE products ADD COLUMN fox TEXT")
@@ -96,6 +104,34 @@ class Shop:
             self.credit(uid,amount,"Telegram Stars")
             return True
 
+    def available(self,item):
+        return self.one("SELECT count(*) FROM inventory WHERE item=? AND sold IS NULL",item)[0]
+
+    def stock_job(self,item):
+        return self.one("""SELECT number,status,phase,remote,issue,config FROM orders
+            JOIN fox_jobs USING(number) WHERE item=? AND uid IS NULL ORDER BY number DESC LIMIT 1""",item)
+
+    def restock(self,item,version,request,config):
+        # A stock purchase uses the same durable supplier queue, without a buyer or Stars.
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.one("SELECT 1 FROM orders WHERE uid IS NULL AND request=?",request):
+                return
+            product=self.one("SELECT * FROM products WHERE id=? AND version=?",item,version)
+            require(product,"Карточка изменилась. Обнови каталог")
+            last=self.stock_job(item)
+            require(not last or last["status"]!="pending","Закупка уже выполняется")
+            n=self.db.execute("""INSERT INTO orders(uid,item,title,price,time,status,request,supplier)
+                VALUES(NULL,?,?,0,?,'pending',?,?)""",
+                (item,product["title"],now(),request,product["supplier"])).lastrowid
+            self.db.execute("INSERT INTO fox_jobs(number,config,note,idem,created) VALUES(?,?,'{}',?,?)",
+                (n,json.dumps(config),"stock-"+secrets.token_hex(16),now()))
+
+    def reward(self,uid,price):
+        ref=self.one("SELECT ref FROM users WHERE id=?",uid)[0]
+        if ref and price//20:
+            self.credit(ref,price//20,"Бонус за приглашение")
+
     def state(self, uid):
         admin=uid==self.owner
         user=dict(self.one("SELECT id,name,balance FROM users WHERE id=?",uid))
@@ -110,9 +146,17 @@ class Shop:
             if product["fox"]:
                 info=json.loads(product["fox"])
                 product["fox"]=info if admin else {"fields":info["fields"],"deliveryType":info["deliveryType"]}
+                if admin:
+                    product["available"]=self.available(product["id"])
+                    job=self.stock_job(product["id"])
+                    if job:
+                        status=dict(job)
+                        cfg=json.loads(status.pop("config"))
+                        product["restock"]=dict(status,qty=cfg["qty"],total=cfg["total"],currency=cfg["currency"])
         if admin:
-            state.update(allOrders=self.rows("""SELECT orders.*,fox_jobs.phase,fox_jobs.remote,fox_jobs.issue,fox_jobs.idem
-                FROM orders LEFT JOIN fox_jobs USING(number) ORDER BY status='pending' DESC,number DESC"""),
+            state.update(allOrders=self.rows("""SELECT orders.*,fox_jobs.phase,fox_jobs.remote,fox_jobs.issue,fox_jobs.idem,
+                EXISTS(SELECT 1 FROM inventory WHERE sold=orders.number) AS fromStock
+                FROM orders LEFT JOIN fox_jobs USING(number) WHERE uid IS NOT NULL ORDER BY status='pending' DESC,number DESC"""),
                 inbox=self.rows("SELECT * FROM tickets ORDER BY reply='' DESC,id DESC"),
                 codes=self.rows("SELECT * FROM codes ORDER BY rowid DESC"),
                 stats=dict(users=self.one("SELECT count(*) FROM users")[0],
@@ -137,6 +181,12 @@ class Shop:
                     p['kind'],number(p.get('price')),int(p['active']),text(p.get('supplier',''),128,False),
                     json.dumps(p["fox"]) if p.get("fox") else None)
                 if p.get('id'):
+                    last=self.stock_job(p["id"])
+                    if self.available(p["id"]) or (last and last["status"]=="pending"):
+                        old=json.loads(self.one("SELECT fox FROM products WHERE id=?",p["id"])[0])
+                        cfg=p.get("fox") or {}
+                        require(all(old[k]==cfg.get(k) for k in ("supplier","qty","deliveryType","fields")),
+                            "Нельзя менять состав товара, пока есть запас или закупка")
                     require(sql("""UPDATE products SET title=?,desc=?,cat=?,kind=?,price=?,active=?,supplier=?,fox=?,
                         version=version+1 WHERE id=? AND version=?""",(*args,number(p['id']),number(p.get('version')))).rowcount,
                         "Товар изменился. Обнови каталог")
@@ -159,6 +209,15 @@ class Shop:
                      (uid,item['id'],item['title'],item['desc'],item['kind'],item['price'],recipient,now(),key,item['supplier'])).lastrowid
                 self.credit(uid,-item['price'],f"Заказ №{n}")
                 if item["fox"]:
+                    cfg=json.loads(item["fox"])
+                    if cfg.get("mode")=="stock":
+                        codes=self.rows("SELECT id,code FROM inventory WHERE item=? AND sold IS NULL ORDER BY id LIMIT ?",item["id"],cfg["qty"])
+                        if len(codes)==cfg["qty"]:
+                            sql("UPDATE orders SET status='done',delivery=? WHERE number=?",("\n".join(c["code"] for c in codes),n))
+                            self.db.executemany("UPDATE inventory SET sold=? WHERE id=?",[(n,c["id"]) for c in codes])
+                            self.reward(uid,item["price"])
+                            return
+                        require(p.get("_quoted"),"Склад изменился. Повтори покупку")
                     sql("INSERT INTO fox_jobs(number,config,note,idem,created) VALUES(?,?,?,?,?)",
                         (n,item["fox"],json.dumps(p["note"]),"twine-"+secrets.token_hex(16),now()))
             elif action=='resolve':
@@ -170,15 +229,23 @@ class Shop:
                 if self.one("SELECT 1 FROM fox_jobs WHERE number=?",n):
                     require(automatic,"Заказ обрабатывается в FoxReload")
                     sql("UPDATE fox_jobs SET phase='closed',issue='' WHERE number=?",(n,))
+                if order["uid"] is None:
+                    require(automatic)
+                    if status=="done":
+                        cfg=json.loads(self.one("SELECT config FROM fox_jobs WHERE number=?",n)[0])
+                        codes=p["delivery"]
+                        require(isinstance(codes,list) and len(codes)==cfg["qty"],"Сверь количество кодов в FoxReload")
+                        for code in codes:
+                            require(sql("INSERT OR IGNORE INTO inventory(item,source,code) VALUES(?,?,?)",
+                                (order["item"],n,text(code,200000))).rowcount,"Повтор кода. Сверь выдачу в FoxReload")
+                    sql("UPDATE orders SET status=? WHERE number=?",(status,n))
+                    return
                 delivery=text(p.get('delivery',''),200000 if automatic else 1500,status=='done')
                 sql("UPDATE orders SET status=?,delivery=? WHERE number=?",(status,delivery,n))
                 if status=='cancelled':
                     self.credit(order['uid'],order['price'],f"Возврат за заказ №{n}")
                 else:
-                    ref=self.one("SELECT ref FROM users WHERE id=?",order['uid'])[0]
-                    bonus=order['price']//20
-                    if ref and bonus:
-                        self.credit(ref,bonus,"Бонус за приглашение")
+                    self.reward(order['uid'],order['price'])
             elif action in ('code','redeem','disable'):
                 code=text(p.get('code'),20).upper()
                 require(re.fullmatch('[A-Z0-9]{3,20}',code),"Проверь код")

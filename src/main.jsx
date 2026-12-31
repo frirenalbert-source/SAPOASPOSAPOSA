@@ -33,7 +33,7 @@ import {
 } from "lucide-react";
 import "@fontsource-variable/manrope";
 import "./style.css";
-import { FoxPicker, Pricing, Recipient } from "./Fox";
+import { FoxPicker, Pricing, Recipient, Stock } from "./Fox";
 import gift from "./gift.png";
 import { Art, Star, styles } from "./art";
 import { categories, request } from "./store";
@@ -333,7 +333,8 @@ function App() {
           {modal === "adminOrders" && (
             <>
               <small>
-                ID {o.uid} · {o.phase ? o.supplier : "Вручную"}
+                ID {o.uid} ·{" "}
+                {o.phase ? o.supplier : o.fromStock ? "Со склада" : "Вручную"}
               </small>
               {o.phase && (
                 <div className="ops">
@@ -822,9 +823,11 @@ function App() {
               <Check className="success" />
               <h3>Заказ №{s.orders[0].number} оформлен</h3>
               <p>
-                {item.fox
-                  ? "Результат автовыдачи появится в истории покупок."
-                  : "Заказ передан продавцу."}
+                {s.orders[0].status === "done"
+                  ? "Заказ уже выдан. Открой «Мои покупки», чтобы забрать товар."
+                  : item.fox
+                    ? "Результат автовыдачи появится в истории покупок."
+                    : "Заказ передан продавцу."}
               </p>
               <button className="primary" onClick={() => visit(2)}>
                 Мои покупки
@@ -958,6 +961,9 @@ function App() {
                   detail={
                     p.desc +
                     (p.fox ? " · FoxReload +" + p.fox.markup + "%" : "") +
+                    (p.fox?.mode === "stock"
+                      ? " · Склад " + p.available + " шт."
+                      : "") +
                     (p.active ? "" : " · Скрыт")
                   }
                   onClick={() => {
@@ -1160,6 +1166,19 @@ function App() {
               >
                 Сохранить
               </button>
+              {item.id &&
+                item.fox &&
+                s.products
+                  .filter(
+                    (p) =>
+                      p.id === item.id &&
+                      p.version === item.version &&
+                      p.fox?.mode === item.fox.mode &&
+                      (p.fox?.mode === "stock" || p.available || p.restock),
+                  )
+                  .map((p) => (
+                    <Stock key={p.id} product={p} run={run} toast={toast} />
+                  ))}
             </>
           )}
           {modal && toastEl}
