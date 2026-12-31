@@ -64,9 +64,13 @@ def connect(path):
 
 
 class Shop:
-    def __init__(self, path, owner):
+    def __init__(self, path, owner, admins=()):
         self.db = connect(path)
         self.owner = owner
+        self.admins = frozenset(admins) | {owner}
+
+    def is_admin(self, uid):
+        return type(uid) is int and uid > 0 and uid in self.admins
 
     def rows(self, query, *args):
         return [dict(row) for row in self.db.execute(query,args)]
@@ -133,7 +137,7 @@ class Shop:
             self.credit(ref,price//20,"Бонус за приглашение")
 
     def state(self, uid):
-        admin=uid==self.owner
+        admin=self.is_admin(uid)
         user=dict(self.one("SELECT id,name,balance FROM users WHERE id=?",uid))
         state=dict(**user,admin=admin,
             products=self.rows("SELECT * FROM products ORDER BY id" if admin else
@@ -167,7 +171,7 @@ class Shop:
     def action(self, uid, action, p, *, automatic=False):
         sql=self.db.execute
         if action in ('save','code','disable','resolve','reply'):
-            require(uid==self.owner,"Доступ закрыт")
+            require(self.is_admin(uid),"Доступ закрыт")
         with self.db:
             sql("BEGIN IMMEDIATE")
             if action=='favorite':

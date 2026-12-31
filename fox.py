@@ -306,10 +306,9 @@ class Fox:
         shop.restock(item,version,request,quote)
 
     async def prepare(self,shop,uid,action,p):
-        if action in ("foxCheck","foxSearch","foxQuote","save","foxRetry","foxStockQuote","foxStockBuy"):
-            require(uid==shop.owner,"Доступ закрыт")
+        if action.startswith("fox") or action == "save":
+            require(shop.is_admin(uid), "Доступ закрыт")
         if action in ("foxFazerCheck", "foxFazerSearch"):
-            require(uid == shop.owner, "Доступ закрыт")
             cards, _ = self.providers["FazerCards"]
             try:
                 async with asyncio.timeout(13):

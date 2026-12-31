@@ -68,6 +68,48 @@ class ShopTests(unittest.TestCase):
         self.assertRaises(Invalid,s.action,1,'redeem',dict(code='TWINEE'))
 
 
+class AdminTests(unittest.IsolatedAsyncioTestCase):
+    def test_config(self):
+        from app import load_admins
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "admins.json"
+            self.assertEqual(load_admins(path), [])
+            path.write_text("[8000000001]", encoding="utf-8-sig")
+            self.assertEqual(load_admins(path), [8000000001])
+            for bad in ("{}", "[true]", "[1.0]", "[2, -1]", '["3"]', "[", "[0]"):
+                path.write_text(bad, encoding="utf8")
+                with self.assertLogs("twine", level="ERROR"):
+                    self.assertEqual(load_admins(path), [])
+
+    async def test_admin_permissions(self):
+        from test_fox import FakeFox
+        from unittest.mock import AsyncMock
+        admin = 8000000001
+        shop = Shop(":memory:", 1, [admin])
+        self.addCleanup(shop.db.close)
+        for uid in (1, admin, 2):
+            shop.register(uid, "test")
+        self.assertEqual(shop.owner, 1)
+        self.assertTrue(shop.state(1)["admin"])
+        self.assertTrue(shop.state(admin)["admin"])
+        self.assertFalse(shop.state(2)["admin"])
+        self.assertNotIn("allOrders", shop.state(2))
+        shop.action(2, "ticket", {"msg": "test"})
+        shop.action(admin, "reply", {"id": 1, "reply": "ok"})
+        self.assertEqual(shop.state(2)["tickets"][0]["reply"], "ok")
+        shop.action(admin, "code", {"code": "TEST", "amount": 100, "limit": 1})
+        self.assertEqual(shop.state(1)["codes"][0]["code"], "TEST")
+        api = FakeFox()
+        api.register("FazerCards", AsyncMock(), {})
+        await api.prepare(shop, admin, "foxCheck", {})
+        await api.prepare(shop, admin, "foxFazerCheck", {})
+        for op in ("foxCheck", "foxFazerCheck", "foxFazerSearch", "foxStockBuy", "save"):
+            with self.assertRaises(Invalid):
+                await api.prepare(shop, 2, op, {"admin": True, "uid": admin})
+
+
 class TelegramMenuTests(unittest.IsolatedAsyncioTestCase):
     async def test_url_rotation_and_disconnect(self):
         from app import sync_menu,MenuButtonCommands,MenuButtonWebApp

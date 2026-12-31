@@ -33,6 +33,20 @@ URL=os.getenv("WEBAPP_URL",cfg.get("url",""))
 TOKEN_FILE=ROOT.parent/"twine-token.txt"
 
 
+def load_admins(path):
+    try:
+        ids = json.loads(path.read_text("utf-8-sig"))
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError):
+        logger.error("Cannot read admins.json, owner access only")
+        return []
+    if not isinstance(ids, list) or not all(type(uid) is int and 0 < uid < 2**52 for uid in ids):
+        logger.error("Invalid admins.json, owner access only")
+        return []
+    return ids
+
+
 def get_token():
     return os.getenv("TWINE_TOKEN","").strip() or (TOKEN_FILE.read_text("utf-8-sig").strip() if TOKEN_FILE.exists() else "")
 
@@ -281,7 +295,8 @@ async def check_fox(api):
 
 if __name__=="__main__":
     os.umask(0o077)
-    shop=Shop(ROOT/"twine.sqlite3",OWNER)
+    shop=Shop(ROOT/"twine.sqlite3",OWNER,load_admins(ROOT/"admins.json"))
+    print("Twine Shop: additional admins:", len(shop.admins - {OWNER}), flush=True)
     runtime={"url":URL,"instance":secrets.token_hex(12)}
     app=routes(shop,runtime)
     app.cleanup_ctx.append(workers)
