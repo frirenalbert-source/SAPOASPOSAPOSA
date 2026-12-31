@@ -19,6 +19,7 @@ from shopdb import Shop, Invalid, require
 import aiohttp
 import fox
 import fazer
+import steam
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("twine")
@@ -92,21 +93,32 @@ def routes(shop, runtime):
                     result=await runtime["fox"].prepare(shop,u.id,action,p)
                     if result is not None:
                         return answer(result)
+                if action in ("steamQuote","steamBuy"):
+                    result = await runtime["steam"].handle(shop,u.id,action,p)
+                    if result is not None:
+                        return answer(result)
+                if action=="steamSettings":
+                    steam.configure(shop,u.id,p)
                 if action=="topup":
-                    require(shop.one("SELECT 1 FROM products WHERE active=1"),"Пополнение откроется после публикации товаров")
-                if action not in ("foxRetry","foxStockBuy"):
+                    require(shop.one("SELECT 1 FROM products WHERE active=1") or
+                            (shop.steam_settings()["enabled"] and fox.key()),"Пополнение временно недоступно")
+                if action not in ("foxRetry","foxStockBuy","steamBuy","steamSettings"):
                     payload=shop.action(u.id,action,p)
                 if action=="topup":
                     try:
                         url=await bot.create_invoice_link(title="Баланс Twine Shop",
-                            description="Пополнение внутреннего баланса для покупки цифровых товаров",
+                            description=f'Зачисление {p["amount"] * 120 / 100:.2f} ₽ на баланс Twine Shop',
                             payload=payload,provider_token="",currency="XTR",
                             prices=[LabeledPrice(label="Звёзды",amount=p["amount"])])
                     except Exception:
                         return answer({"error":"Не удалось создать счёт Telegram"},502)
                     return answer({"invoice":url,"payload":payload})
             state=shop.state(u.id)
+            settings = shop.steam_settings()
+            state["steamEnabled"] = bool(settings["enabled"] and fox.key())
+            state["steamLimits"] = steam.LIMITS
             if state["admin"]:
+                state["steamSettings"] = settings
                 state["foxConfigured"]=bool(fox.key())
                 state["fazerConfigured"]=bool(fazer.key())
             state["invite"]="https://t.me/"+runtime["name"]+"?start=r"+str(u.id)
@@ -229,7 +241,7 @@ async def telegram(shop,runtime):
             await m.answer("Нужна сверка платежа. Напиши /paysupport")
             return
         if credited:
-            await m.answer(f"Зачислено {pay.total_amount} ⭐ на баланс Twine Shop")
+            await m.answer(f"На баланс Twine Shop зачислено {pay.total_amount * 120 / 100:.2f} ₽ за {pay.total_amount} ⭐")
 
     async with Bot(token) as bot:
         me=await bot.get_me()
@@ -255,6 +267,7 @@ async def workers(app):
     client=aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar(),
         connector=aiohttp.TCPConnector(ttl_dns_cache=5,keepalive_timeout=10))
     runtime["fox"]=fox.Fox(client)
+    runtime["steam"]=steam.Steam(runtime["fox"])
     cards = fazer.Fazer(client)
     runtime["fox"].register("FazerCards", cards, {})
     tasks=[asyncio.create_task(cards.probe()),
@@ -283,6 +296,9 @@ async def check_fox(api):
                     print("Twine FoxReload: access verified",flush=True)
                     result=await api.search({"query":"Steam","currency":"rub"})
                     print("Twine FoxReload: catalog verified, matches",len(result["products"]),flush=True)
+                    items = await runtime["steam"].catalog()
+                    print("Twine Steam channels:", {w: sum(s in items for s in skus)
+                          for w, skus in steam.CHANNELS.items()}, flush=True)
                 except Invalid as exc:
                     print("Twine FoxReload:",str(exc),flush=True)
                     await asyncio.sleep(90)

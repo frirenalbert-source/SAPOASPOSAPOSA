@@ -43,6 +43,8 @@ def connect(path):
     CREATE TABLE IF NOT EXISTS codes(code TEXT PRIMARY KEY, amount INTEGER, remaining INTEGER, active INTEGER DEFAULT 1);
     CREATE TABLE IF NOT EXISTS used(code TEXT, uid INTEGER, PRIMARY KEY(code,uid));
     CREATE TABLE IF NOT EXISTS tickets(id INTEGER PRIMARY KEY, uid INTEGER, msg TEXT, time INTEGER, reply TEXT DEFAULT '');
+    CREATE TABLE IF NOT EXISTS steam_settings(
+        id INTEGER PRIMARY KEY CHECK(id=1), markup TEXT NOT NULL, enabled INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS orders_uid ON orders(uid,number);
     CREATE INDEX IF NOT EXISTS ledger_uid ON ledger(uid,id);
     CREATE TABLE IF NOT EXISTS fox_jobs(number INTEGER PRIMARY KEY REFERENCES orders(number),
@@ -87,7 +89,7 @@ class Shop:
 
     def credit(self, uid, amount, label):
         require(self.db.execute("UPDATE users SET balance=balance+? WHERE id=? AND balance+?>=0",
-                                (amount,uid,amount)).rowcount,"Недостаточно звёзд")
+                                (amount,uid,amount)).rowcount,"Недостаточно средств на балансе")
         self.db.execute("INSERT INTO ledger(uid,amount,label,time) VALUES(?,?,?,?)",(uid,amount,label,now()))
 
     def checkout(self, uid, payload, currency, amount, checkout_id):
@@ -135,6 +137,24 @@ class Shop:
         ref=self.one("SELECT ref FROM users WHERE id=?",uid)[0]
         if ref and price//20:
             self.credit(ref,price//20,"Бонус за приглашение")
+
+    def steam_settings(self):
+        row = self.one("SELECT markup,enabled FROM steam_settings WHERE id=1")
+        return dict(row) if row else dict(markup="2", enabled=1)
+
+    def buy_steam(self, uid, request, login, config):
+        # Only called with a server-side quote. Steam has no editable product row.
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            if self.one("SELECT 1 FROM orders WHERE uid=? AND request=?", uid, request):
+                return
+            desc = f'{config["qty"]} {config["wallet"]}'
+            n = self.db.execute("""INSERT INTO orders(uid,title,desc,kind,price,recipient,time,status,request,supplier)
+                VALUES(?,'Пополнение Steam',?,'steam',?,?,?,'pending',?,?)""",
+                (uid, desc, config["price"], login, now(), request, config["sku"])).lastrowid
+            self.credit(uid, -config["price"], f"Заказ №{n}")
+            self.db.execute("INSERT INTO fox_jobs(number,config,note,idem,created) VALUES(?,?,?,?,?)",
+                (n, json.dumps(config), json.dumps({"login": login}), "twine-"+secrets.token_hex(16), now()))
 
     def state(self, uid):
         admin=self.is_admin(uid)

@@ -38,7 +38,8 @@ import "./style.css";
 import { FazerPicker, FoxPicker, Pricing, Recipient, Stock } from "./Fox";
 import gift from "./gift.png";
 import { Art, Star, styles } from "./art";
-import { categories, request } from "./store";
+import { categories, request, rubles } from "./store";
+import { SteamCard, SteamForm, SteamSettings } from "./Steam";
 
 const nav = [
   ["Каталог", LayoutGrid],
@@ -63,6 +64,8 @@ const stamp = (t) =>
   new Date(t).toLocaleString("ru", { dateStyle: "short", timeStyle: "short" });
 const titles = {
   wallet: "Пополнить баланс",
+  steam: "Пополнение Steam",
+  steamSettings: "Steam по логину",
   style: "Оформление",
   refer: "Пригласить друзей",
   sort: "Сортировка",
@@ -97,8 +100,7 @@ function Row({ icon: Icon, label, detail, onClick, children }) {
 function Money({ value }) {
   return (
     <span className="money">
-      <Star />
-      {fmt(value)}
+      {rubles(value)}
     </span>
   );
 }
@@ -501,7 +503,7 @@ function App() {
                     onClick={() => {
                       if (
                         confirm(
-                          "Вернуть " + o.price + " ⭐ на баланс магазина?",
+                          "Вернуть " + rubles(o.price) + " на баланс магазина?",
                         )
                       )
                         run("resolve", {
@@ -573,6 +575,7 @@ function App() {
       </nav>
       <main className="wrap">
         {page === 0 && (
+          <div className={s.steamEnabled ? "home-promos" : undefined}>
           <section className="hero">
             <img src={gift} alt="" />
             <div>
@@ -585,6 +588,8 @@ function App() {
               </button>
             </div>
           </section>
+          {s.steamEnabled && <SteamCard onClick={() => open("steam")} />}
+          </div>
         )}
         <div className="heading">
           <h2>{nav[page][0]}</h2>
@@ -679,7 +684,7 @@ function App() {
                 );
               })}
             </div>
-            {!products.length &&
+            {!products.length && !(page === 0 && s.steamEnabled && !query && !cat) &&
               (page === 1 && !s.favorites.length
                 ? empty(
                     "В избранном пока пусто",
@@ -828,7 +833,7 @@ function App() {
               <h3>5% от покупок друзей</h3>
               <p>
                 Отправь ссылку другу. Бонус начисляется после выдачи заказа и
-                округляется вниз до целой звезды.
+                округляется вниз с шагом 1,20 ₽.
               </p>
               <div className="ref">{invite}</div>
               <div className="share-actions">
@@ -843,11 +848,16 @@ function App() {
               </div>
             </>
           )}
+          {stack.includes("steam") && (
+            <div className="steam-screen" hidden={modal !== "steam"}>
+              <SteamForm state={s} wallet={wallet} run={run}
+                done={() => { pick({ fox: true }); stackSet(["done"]); }} />
+            </div>
+          )}
           {modal === "wallet" && (
             <>
               <p>
-                От 50 до 10 000 Telegram Stars. Средства поступят на внутренний
-                баланс магазина после подтверждения оплаты.
+                Оплата только через Telegram Stars. За 50 ⭐ на баланс магазина поступит 60 ₽.
               </p>
               <div className="quick">
                 {[50, 100, 500, 1000].map((n) => (
@@ -856,12 +866,12 @@ function App() {
                     aria-pressed={+amount === n}
                     onClick={() => sum(String(n))}
                   >
-                    {n}
+                    {n} ⭐
                   </button>
                 ))}
               </div>
               <label>
-                Количество звёзд
+                Количество звёзд · от 50 до 10 000
                 <input
                   type="number"
                   step="1"
@@ -872,6 +882,7 @@ function App() {
                   onChange={(e) => sum(e.target.value)}
                 />
               </label>
+              <div className="line">На баланс <Money value={+amount || 0} /></div>
               <button
                 className="primary"
                 disabled={
@@ -880,11 +891,11 @@ function App() {
                 onClick={() =>
                   run("topup", { amount: +amount }, () => {
                     back();
-                    toast("Зачислено " + amount + " ⭐");
+                    toast("Зачислено " + rubles(+amount));
                   })
                 }
               >
-                Пополнить на <Money value={+amount || 0} />
+                Оплатить <Star /> {fmt(+amount || 0)}
               </button>
             </>
           )}
@@ -1040,11 +1051,13 @@ function App() {
               </button>
             </>
           )}
+          {modal === "steamSettings" && s.admin &&
+            <SteamSettings settings={s.steamSettings} run={run} back={back} />}
           {modal === "admin" && s.admin && (
             <>
               <small>
                 Пользователи · {s.stats?.users} &nbsp; Продажи ·{" "}
-                {s.stats?.sales} ⭐
+                {rubles(s.stats?.sales || 0)}
               </small>
               <Row
                 label={
@@ -1055,6 +1068,9 @@ function App() {
                 icon={ShoppingBag}
                 onClick={() => open("adminOrders")}
               />
+              {s.steamSettings && <Row label="Steam по логину" icon={Gamepad2}
+                detail={`FoxReload · ${s.steamSettings.markup}% · ${s.steamEnabled ? "Включено" : "Выключено"}`}
+                onClick={() => open("steamSettings")} />}
               <Row
                 label="FoxReload"
                 detail="Поиск товаров, наценка и автовыдача"
@@ -1189,7 +1205,7 @@ function App() {
                 />
               </label>
               <label>
-                Бонус в звёздах
+                Бонус в звёздах · {rubles(+amount || 0)}
                 <input
                   type="number"
                   value={amount}
@@ -1310,7 +1326,7 @@ function App() {
                 <Pricing item={item} pick={pick} toast={toast} link={open} />
               ) : (
                 <label>
-                  Цена в звёздах
+                  Цена в звёздах · {rubles(+item.price || 0)}
                   <input
                     type="number"
                     value={item.price}

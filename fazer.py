@@ -218,7 +218,7 @@ class Fazer:
                     # No POST has been attempted, so releasing the reservation is safe.
                     valid = False
                 if not valid:
-                    finish(shop, n, "cancelled", "Условия закупки изменились. Звёзды возвращены.")
+                    finish(shop, n, "cancelled", "Условия закупки изменились. Средства возвращены.")
                     return
             else:
                 require(job["phase"] == "creating" and job["attempts"] < 5,
@@ -229,7 +229,7 @@ class Fazer:
             except Rejected:
                 if not first:
                     raise
-                finish(shop, n, "cancelled", "FazerCards отклонил заказ. Звёзды возвращены.")
+                finish(shop, n, "cancelled", "FazerCards отклонил заказ. Средства возвращены.")
                 return
         order = data["order"]
         oid = order["id"]
@@ -245,7 +245,7 @@ class Fazer:
         if status in ("failed", "cancelled", "refunded", "refund"):
             require(not any(src.get(k) for src in (order, payload) for k in ("cards", "keys")),
                     "Возможна частичная выдача FazerCards")
-            finish(shop, n, "cancelled", "Заказ отменён. Звёзды возвращены на баланс.")
+            finish(shop, n, "cancelled", "Заказ отменён. Средства возвращены на баланс.")
         elif status == "completed":
             if kind == "topup":
                 delivery = "Пополнение выполнено"

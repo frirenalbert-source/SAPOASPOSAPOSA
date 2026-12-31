@@ -340,7 +340,7 @@ class Fox:
             row=shop.one("SELECT * FROM products WHERE id=? AND active",number(p.get("id")))
             require(row and row["version"]==p.get("version") and row["price"]==p.get("price"),"Обнови каталог")
             if row["fox"]:
-                require(shop.one("SELECT balance FROM users WHERE id=?",uid)[0]>=row["price"],"Недостаточно звёзд")
+                require(shop.one("SELECT balance FROM users WHERE id=?",uid)[0]>=row["price"],"Недостаточно средств на балансе")
                 config=json.loads(row["fox"])
                 p["note"]=note_for(config["fields"],p.get("note",{}))
                 if config.get("mode")=="stock" and shop.available(row["id"])>=config["qty"]:
@@ -373,6 +373,9 @@ def validate_order(order,job,config):
     items=order["items"]
     require(items and all(i["product"]["id"]==config.get("sku",config["supplier"]) for i in items))
     require(sum(i["quantity"] for i in items)==config["qty"])
+    if config.get("wallet"):
+        require(all(i.get("note") == json.loads(job["note"]) for i in items),
+                "Сверь логин Steam у поставщика")
     return oid
 
 
@@ -408,7 +411,7 @@ async def advance_fox(shop, fox, job, cfg):
                 order=await fox.api("/orders/",cur,body={"items":[request],"idempotencyKey":job["idem"]},post=True)
             except RemoteError as e:
                 if phase=="queued" and ((e.status==400 and e.code in REJECTED) or e.status==422):
-                    finish(shop,n,"cancelled","Поставщик отклонил параметры заказа. Звёзды возвращены на баланс.")
+                    finish(shop,n,"cancelled","Поставщик отклонил параметры заказа. Средства возвращены на баланс.")
                     return
                 raise
             oid=ident(order["id"])
@@ -432,7 +435,7 @@ async def advance_fox(shop, fox, job, cfg):
     if status in ("cancelled","failed","refunded"):
         require(not any(i.get("externalData") or i.get("fulfillmentStatus")=="completed" for i in order["items"]),
                 "Частичная выдача, нужна сверка")
-        finish(shop,n,"cancelled","Заказ не выполнен. Звёзды возвращены на баланс магазина.")
+        finish(shop,n,"cancelled","Заказ не выполнен. Средства возвращены на баланс магазина.")
         return
     if status=="completed":
         parts=[]

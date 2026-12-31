@@ -1,3 +1,6 @@
+// The ledger keeps integer Stars. All customer-facing shop amounts use 120 kopecks per Star.
+export const rubles = (stars) => ((stars * 120) / 100).toLocaleString("ru-RU") + " ₽";
+
 export const categories = [
   "Все товары",
   "Telegram",

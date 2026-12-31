@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { Search, RefreshCw, CheckCircle2 } from "lucide-react";
-import { request } from "./store";
+import { request, rubles } from "./store";
 
 export function FoxPicker({ configured, select, usdOnly = false }) {
   const [query, change] = useState(""),
@@ -316,7 +316,7 @@ export function Pricing({ item, pick, toast, link }) {
           {linked && f.offers?.length === 1 && <small role="status">
             Второе предложение недоступно. Проверь остаток, количество и поля получателя.
           </small>}
-          <b className="money">Продажа · {item.price} ⭐</b>
+          <b className="money">Продажа · {rubles(item.price)}</b>
         </>
       )}
       {f.deliveryType === "code" && !f.fields.length && (
