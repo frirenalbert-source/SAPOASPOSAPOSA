@@ -8,6 +8,7 @@ import secrets
 from pathlib import Path
 from contextlib import suppress
 from aiohttp import web
+from urllib.parse import urlsplit
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo, LabeledPrice, MenuButtonWebApp, MenuButtonCommands
@@ -104,30 +105,41 @@ def routes(shop, runtime):
 
 async def sync_menu(bot,url):
     # Use the default chat menu so a change applies without messaging buyers.
+    def canonical(value):
+        parsed=urlsplit(value)
+        return parsed._replace(path=parsed.path or "/").geturl()
+
     def matches(menu):
         if not url:
             return isinstance(menu,MenuButtonCommands)
-        return isinstance(menu,MenuButtonWebApp) and menu.web_app.url==url and menu.text=="Магазин"
+        return isinstance(menu,MenuButtonWebApp) and canonical(menu.web_app.url)==canonical(url) and menu.text=="Магазин"
     if matches(await bot.get_chat_menu_button()):
         return
-    target=MenuButtonWebApp(text="Магазин",web_app=WebAppInfo(url=url)) if url else MenuButtonCommands()
+    target=MenuButtonWebApp(text="Магазин",web_app=WebAppInfo(url=canonical(url))) if url else MenuButtonCommands()
     await bot.set_chat_menu_button(menu_button=target)
-    if not matches(await bot.get_chat_menu_button()):
+    current=await bot.get_chat_menu_button()
+    if not matches(current):
+        print("Twine Shop: menu mismatch",type(current).__name__,
+              "title",getattr(current,"text",None)=="Магазин",
+              "address",isinstance(current,MenuButtonWebApp) and canonical(current.web_app.url)==canonical(url),flush=True)
         raise RuntimeError("Telegram menu update pending")
 
 
 async def watch_menu(bot,runtime):
     previous=None
+    delay=5
     while True:
         url=runtime.get("url") or ""
         if previous!=url:
             try:
                 await sync_menu(bot,url)
                 previous=url
+                delay=5
                 print("Twine Shop: menu verified",url or "commands",flush=True)
             except Exception as exc:
                 print("Twine Shop: menu retry",type(exc).__name__,flush=True)
-                await asyncio.sleep(max(10,getattr(exc,"retry_after",0) or 0))
+                delay=min(300,delay*2)
+                await asyncio.sleep(max(delay,getattr(exc,"retry_after",0) or 0))
                 continue
         await asyncio.sleep(2)
 
