@@ -20,6 +20,8 @@ class FakeFox(Fox):
         self.calls.append(path)
         if path=="/access/me":
             return {"id":"fake"}
+        if path=="/access/me/balances/":
+            return [dict(currency=currency, available=getattr(self, "balance", "1000000"))]
         if path=="/products/search":
             return [self.raw]
         if path=="/products/product_test":

@@ -68,6 +68,12 @@ def connect(path):
         if column not in columns:
             db.execute(f"ALTER TABLE products ADD COLUMN {column} TEXT")
     db.execute("CREATE UNIQUE INDEX IF NOT EXISTS managed_sku ON products(supplier) WHERE imported IS NOT NULL")
+    if "feed" not in columns:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("ALTER TABLE products ADD COLUMN feed TEXT")
+            db.execute("ALTER TABLE products ADD COLUMN merged_into INTEGER REFERENCES products(id)")
+            db.execute("UPDATE products SET feed=fox WHERE imported IS NOT NULL AND active=1")
     return db
 
 
@@ -213,8 +219,11 @@ class Shop:
                 (n, json.dumps(config), json.dumps({"login": login}), "twine-"+secrets.token_hex(16), now()))
 
     def catalog(self, *, admin=False):
-        products=self.rows("SELECT * FROM products ORDER BY id" if admin else
-            "SELECT id,title,desc,cat,kind,price,active,version,fox FROM products WHERE active=1 ORDER BY id")
+        products=self.rows("""SELECT id,title,desc,cat,kind,price,active,version,supplier,fox,imported
+            FROM products WHERE merged_into IS NULL ORDER BY active DESC,
+            row_number() OVER (PARTITION BY active,kind ORDER BY id),id""" if admin else
+            """SELECT id,title,desc,cat,kind,price,active,version,fox FROM products WHERE active=1
+            ORDER BY row_number() OVER (PARTITION BY kind ORDER BY id),id""")
         for product in products:
             if product["fox"]:
                 info=json.loads(product["fox"])
@@ -274,7 +283,7 @@ class Shop:
                         require(all(old[k]==cfg.get(k) for k in ("supplier","qty","deliveryType","fields")),
                             "Нельзя менять состав товара, пока есть запас или закупка")
                     require(sql("""UPDATE products SET title=?,desc=?,cat=?,kind=?,price=?,active=?,supplier=?,fox=?,imported=NULL,
-                        version=version+1 WHERE id=? AND version=?""",(*args,number(p['id']),number(p.get('version')))).rowcount,
+                        feed=NULL,version=version+1 WHERE id=? AND version=? AND merged_into IS NULL""",(*args,number(p['id']),number(p.get('version')))).rowcount,
                         "Товар изменился. Обнови каталог")
                 else:
                     sql("INSERT INTO products(title,desc,cat,kind,price,active,supplier,fox) VALUES(?,?,?,?,?,?,?,?)",args)

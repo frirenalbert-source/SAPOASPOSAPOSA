@@ -242,6 +242,10 @@ class Fox:
                 offer = await adapter.offer(sku, native, qty)
                 if name == "FazerCards" and payable:
                     require(await adapter.funded(offer.total), "Недостаточно средств у поставщика")
+                if name == "FoxReload" and payable and fazer_sku:
+                    balances = await self.api("/access/me/balances/", currency)
+                    require(any(b["currency"] == currency and decimal(b["available"], "0") >= decimal(offer.total)
+                                for b in balances), "Недостаточно средств у поставщика")
             require(offer.sku == sku and offer.currency == native and number(offer.qty) == qty,
                     "Несовпадение товара, валюты или количества")
             require(offer.delivery_type == kind and offer.fields == fields,

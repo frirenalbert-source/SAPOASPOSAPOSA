@@ -78,12 +78,16 @@ export function Imports({ state, run }) {
       {["FoxReload", "FazerCards"].map(name => {
         const info = state.sources[name];
         return <section key={name}>
-          <div>{name}<b>{info ? info.count + " в продаже" : "…"}</b></div>
+          <div>{name}<b>{info ? info.count + " предложений" : "…"}</b></div>
           {info && <small>{new Date(info.time).toLocaleString("ru-RU")}
             {info.rate && " · 1 $ = " + info.rate + " ₽"}</small>}
           {info?.error && <p role="alert">Неполное обновление · {info.error}</p>}
         </section>;
       })}
+    </div>
+    <div className="figures">
+      <div>Объединено пар <b>{state.pairs}</b></div>
+      <small>При покупке проверяем остатки, баланс и стоимость в рублях. Выбираем самое дешёвое доступное предложение.</small>
     </div>
     <h4>Направления</h4>
     <div className="brand-picker">
