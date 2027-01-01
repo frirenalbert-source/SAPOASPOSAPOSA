@@ -52,7 +52,7 @@ class Fulfillment(unittest.IsolatedAsyncioTestCase):
         self.s=Shop(":memory:",1)
         self.addCleanup(self.s.db.close)
         self.s.register(1,"owner")
-        self.s.register(2,"buyer",1)
+        self.s.register(2,"buyer")
         with self.s.db:
             self.s.credit(2,200,"fixture")
         cfg=await self.fox.pricing(dict(product(self.fox.raw),qty=1,rate="1.25",markup="20"))
@@ -84,7 +84,7 @@ class Fulfillment(unittest.IsolatedAsyncioTestCase):
         await self.tick()
         await self.tick()
         self.assertEqual(self.s.state(2)["orders"][0]["delivery"],"TEST-CODE")
-        self.assertEqual(self.s.state(1)["balance"],4)
+        self.assertEqual(self.s.state(1)["balance"],0)
         self.assertNotIn("unit",self.s.state(2)["products"][0]["fox"])
 
     async def test_timeout(self):
@@ -163,7 +163,7 @@ class Fulfillment(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.fox.calls)
         self.assertEqual(self.s.available(1),0)
         self.assertEqual(self.s.state(2)["orders"][0]["delivery"],"TEST-CODE")
-        self.assertEqual(self.s.state(1)["balance"],4)
+        self.assertEqual(self.s.state(1)["balance"],0)
         self.buy["request"]="next"
         await self.fox.prepare(self.s,2,"buy",self.buy)
         self.s.action(2,"buy",self.buy)
@@ -194,6 +194,7 @@ class Fulfillment(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.s.available(1),0)
         finish(self.s,n,"done",["a","b"])
         self.assertEqual(self.s.available(1),2)
+        self.assertEqual(self.s.profit(1, 7)["cost"], 0)
         self.s.register(3,"other")
         with self.s.db:
             self.s.credit(3,100,"test")
@@ -202,6 +203,7 @@ class Fulfillment(unittest.IsolatedAsyncioTestCase):
         self.s.action(3,"buy",self.buy)
         self.assertEqual(self.s.state(2)["orders"][0]["delivery"],"a")
         self.assertEqual(self.s.state(3)["orders"][0]["delivery"],"b")
+        self.assertEqual(self.s.profit(1, 7)["cost"], 20000)
         self.assertEqual(self.s.available(1),0)
 
     async def test_stock_refusal(self):

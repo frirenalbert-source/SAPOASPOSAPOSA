@@ -217,8 +217,7 @@ footer,
 .balance,
 .search,
 .cats button,
-.quick button,
-.ref {
+.quick button {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 13px;
@@ -652,36 +651,17 @@ dialog::backdrop {
   background: var(--soft);
   border-radius: 50%;
 }
-.content .art,
-.gift {
+.content .art {
   border-radius: 16px;
   max-height: 170px;
   width: 100%;
-}
-.gift {
-  overflow: hidden;
-  background: #0748f7;
-  text-align: center;
-}
-.gift img {
-  height: 155px;
-  display: block;
-  margin: auto;
-  mask-image: linear-gradient(
-    90deg,
-    transparent,
-    black 8%,
-    black 92%,
-    transparent
-  );
 }
 .content .line,
 .content .row {
   padding: 9px 0 14px;
 }
 .content p,
-.content label,
-.ref {
+.content label {
   font-size: 14px;
 }
 .content label:not(.line) {
@@ -707,7 +687,6 @@ dialog::backdrop {
 label input:not([type="checkbox"]),
 select,
 textarea,
-.ref,
 .quick button {
   background: var(--bg);
   padding: 12px;
@@ -1371,11 +1350,6 @@ dialog[open] {
   font-weight: 800;
   line-height: 1;
 }
-.share-actions {
-  display: grid;
-  grid-template-columns: 1.15fr 1fr;
-  gap: 9px;
-}
 .secondary {
   min-height: 50px;
   padding: 10px 15px;
@@ -1663,3 +1637,33 @@ nav button:not([aria-current]):hover {
   .website .web-signin { font-size: 14px; }
   .website .bar .balance .money { font-size: 14px; }
 }
+
+.metric, .figures {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.metric { background: linear-gradient(125deg, var(--tint), var(--panel)); }
+.metric strong { font-size: 28px; letter-spacing: -.04em; }
+.figures div { display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.figures small { display: block; margin-top: 5px; }
+.figures [role=alert] { color: var(--link); margin-top: 8px; }
+.content .periods { gap: 4px; }
+.content .periods button { padding: 10px 4px; font-size: 12px; }
+.cost-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 9px; }
+.cost-form .secondary { min-height: 46px; }
+.brand-picker { display: flex; flex-wrap: wrap; gap: 7px; }
+.brand-picker button, .more-products {
+  background: var(--soft);
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-weight: 700;
+}
+.brand-picker [aria-pressed=true] { background: var(--accent); color: white; }
+.more-products { margin: 20px auto; display: block; }
+.info, .cost-form label, .metric strong { overflow-wrap: anywhere; }

@@ -8,7 +8,9 @@ class ShopTests(unittest.TestCase):
         self.s=Shop(':memory:',1)
         self.addCleanup(self.s.db.close)
         self.s.register(1,'owner')
-        self.s.register(2,'user',1)
+        self.s.register(2,'user')
+        with self.s.db:
+            self.s.db.execute('UPDATE users SET ref=1 WHERE id=2')
         self.product=dict(title='Item',desc='Card',cat=4,price=100,kind='steam',active=True)
         self.s.action(1,'save',self.product)
 
@@ -54,8 +56,16 @@ class ShopTests(unittest.TestCase):
         s.action(2,'buy',dict(p,request='again'))
         s.action(1,'resolve',dict(number=2,status='done',delivery='card'))
         self.assertEqual(s.state(2)['balance'],0)
-        self.assertEqual(s.state(1)['balance'],5)
+        self.assertEqual(s.state(1)['balance'],0)
         self.assertEqual(s.state(2)['orders'][0]['delivery'],'card')
+        report = s.profit(1, 1)
+        self.assertEqual((report["sales"], report["refunded"], report["unpriced"]), (12000,12000,12000))
+        self.assertEqual(report["profit"], 0)
+        self.assertRaises(Invalid, s.profit, 2, 1)
+        cost = dict(number=2, cost="108,20")
+        self.assertRaises(Invalid, s.save_cost, 2, cost)
+        s.save_cost(1, cost)
+        self.assertEqual(s.profit(1, 30)["profit"], 1180)
 
     def test_promo(self):
         s=self.s

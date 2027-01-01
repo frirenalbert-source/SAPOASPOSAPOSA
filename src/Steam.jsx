@@ -135,7 +135,7 @@ export function SteamSettings({ settings, run, back }) {
       <label>Наценка к закупке, %
         <input inputMode="decimal" value={markup} onChange={(e) => setMarkup(e.target.value)} />
       </label>
-      <small>Цена округляется вверх с шагом 1,20 ₽. Учитывай бонус 5% за приглашение.</small>
+      <small>Цена округляется вверх с шагом 1,20 ₽.</small>
       <label className="line">
         Показывать на главной
         <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />

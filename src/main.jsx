@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   Store,
+  ChartColumn,
+  CloudDownload,
   LayoutGrid,
   Heart,
   ShoppingBag,
@@ -35,6 +37,7 @@ import {
   LogOut,
 } from "lucide-react";
 import { FazerPicker, FoxPicker, Pricing, Recipient, Stock } from "./Fox";
+import { Profit, Imports } from "./Reports";
 import gift from "./gift.png";
 import { Art, Star, styles } from "./art";
 import { categories, request, rubles, website } from "./store";
@@ -69,7 +72,8 @@ const titles = {
   steam: "Пополнение Steam",
   steamSettings: "Steam по логину",
   style: "Оформление",
-  refer: "Пригласить друзей",
+  profit: "Статистика прибыли",
+  imports: "Автоимпорт",
   sort: "Сортировка",
   buy: "Оформление",
   done: "Заказ принят",
@@ -307,6 +311,11 @@ function App() {
       t?.setHeaderColor?.(colors[theme] || colors.night);
     } catch {}
   }, [theme]);
+  const [shown, show] = useState(24);
+  const [adminSearch, findProduct] = useState("");
+  const [adminLimit, showAdmin] = useState(30);
+  useEffect(() => show(24), [cat, query, sort, page]);
+  useEffect(() => showAdmin(30), [adminSearch]);
   if (!s)
     return (
       <div className="app loading" style={insets} data-fullscreen={fullscreen}>
@@ -319,11 +328,13 @@ function App() {
         </div>
       </div>
     );
+  const managed = modal === "admin" ? s.products.filter(p =>
+    [p.title, p.desc, p.supplier, p.imported].join(" ").toLowerCase().includes(adminSearch.trim().toLowerCase())) : [];
   const products = s.products.filter(
     (p) =>
       p.active &&
       (page !== 1 || s.favorites.includes(p.id)) &&
-      (!cat || p.cat === cat) &&
+      (!cat || p.cat === cat || p.kind === cat) &&
       (p.title + " " + p.desc)
         .toLowerCase()
         .includes(query.trim().toLowerCase()),
@@ -371,7 +382,6 @@ function App() {
       Twine Shop
     </>
   );
-  const invite = s.invite;
   const copy = async (value) => {
     try {
       await navigator.clipboard.writeText(value);
@@ -379,18 +389,6 @@ function App() {
     } catch {
       toast("Выделите текст и скопируйте вручную");
     }
-  };
-  const share = async () => {
-    const text = "Загляни в Twine Shop — здесь можно купить цифровые товары";
-    try {
-      if (navigator.share) {
-        await navigator.share({ title: "Twine Shop", text, url: invite });
-        return;
-      }
-    } catch (error) {
-      if (error?.name === "AbortError") return;
-    }
-    await copy(invite);
   };
   const enterFullscreen = () => {
     const t = window.Telegram?.WebApp;
@@ -614,13 +612,9 @@ function App() {
                 <p>Один баланс на сайте и в Telegram</p>
                 <button onClick={() => signIn()}>Войти через Telegram <ArrowUpRight size={18} /></button>
               </> : <>
-              <h1>Приглашай друзей</h1>
-              <p>
-                Получай <b>5%</b> от их покупок на баланс
-              </p>
-              <button onClick={() => open("refer")}>
-                Пригласить <ArrowUpRight size={18} />
-              </button>
+                <h1>Баланс магазина</h1>
+                <p>За <b>50 ⭐</b> получишь 60 ₽</p>
+                <button onClick={() => wallet()}>Пополнить <ArrowUpRight size={18} /></button>
               </>}
             </div>
           </section>
@@ -670,11 +664,18 @@ function App() {
         {page < 2 && (
           <>
             <div className="cats">
+              {["roblox", "steam", "ps", "xbox", "apple"].filter(k =>
+                s.products.some(p => p.kind === k && p.active)).map(k =>
+                <button key={k} aria-pressed={cat === k} onClick={() => filter(cat === k ? 0 : k)}>
+                  {styles[k][3]}
+                </button>
+              )}
               {categories.map((c, i) => {
                 const I = cats[i];
                 return (
                   <button
                     key={c}
+                    style={i === 0 ? {order: -1} : undefined}
                     aria-pressed={i === cat}
                     onClick={() => filter(i)}
                   >
@@ -685,7 +686,7 @@ function App() {
               })}
             </div>
             <div className="grid">
-              {products.map((p) => {
+              {products.slice(0, shown).map((p) => {
                 const fav = s.favorites.includes(p.id);
                 return (
                   <article key={p.id}>
@@ -730,6 +731,9 @@ function App() {
                 );
               })}
             </div>
+            {products.length > shown && <button className="more-products" onClick={() => show(shown + 24)}>
+              Показать ещё · {products.length - shown}
+            </button>}
             {!products.length && !(page === 0 && s.steamEnabled && !query && !cat) &&
               (page === 1 && !s.favorites.length
                 ? empty(
@@ -784,7 +788,6 @@ function App() {
                     open("promo");
                   },
                 ],
-                [Gift, "Пригласить друзей", () => open("refer")],
                 [Palette, "Оформление", () => open("style")],
                 [Headphones, "Поддержка", () => open("support")],
                 ...(website ? [[LogOut, "Выйти на этом устройстве", () => run("logout")]] : []),
@@ -883,29 +886,6 @@ function App() {
                 {i === sort && <Check />}
               </Row>
             ))}
-          {modal === "refer" && (
-            <>
-              <div className="gift">
-                <img src={gift} alt="" />
-              </div>
-              <h3>5% от покупок друзей</h3>
-              <p>
-                Отправь ссылку другу. Бонус начисляется после выдачи заказа и
-                округляется вниз с шагом 1,20 ₽.
-              </p>
-              <div className="ref">{invite}</div>
-              <div className="share-actions">
-                <button className="primary" onClick={share}>
-                  <Send size={18} />
-                  Поделиться
-                </button>
-                <button className="secondary" onClick={() => copy(invite)}>
-                  <Copy size={18} />
-                  Скопировать
-                </button>
-              </div>
-            </>
-          )}
           {stack.includes("steam") && (
             <div className="steam-screen" hidden={modal !== "steam"}>
               <SteamForm state={s} wallet={wallet} run={run} loginRequired={() => signIn()}
@@ -1116,6 +1096,8 @@ function App() {
           )}
           {modal === "steamSettings" && s.admin &&
             <SteamSettings settings={s.steamSettings} run={run} back={back} />}
+          {modal === "profit" && s.admin && <Profit />}
+          {modal === "imports" && s.admin && s.imports && <Imports state={s.imports} run={run} />}
           {modal === "admin" && s.admin && (
             <>
               <small>
@@ -1131,6 +1113,10 @@ function App() {
                 icon={ShoppingBag}
                 onClick={() => open("adminOrders")}
               />
+              <Row label="Статистика прибыли" icon={ChartColumn} detail="Выручка, закупки и возвраты" onClick={() => open("profit")} />
+              {s.imports && <Row label="Автоимпорт" icon={CloudDownload}
+                detail={s.imports.running ? "Обновление каталога…" : "FoxReload и FazerCards · +" + s.imports.markup + "%"}
+                onClick={() => open("imports")} />}
               {s.steamSettings && <Row label="Steam по логину" icon={Gamepad2}
                 detail={`FoxReload · ${s.steamSettings.markup}% · ${s.steamEnabled ? "Включено" : "Выключено"}`}
                 onClick={() => open("steamSettings")} />}
@@ -1181,7 +1167,8 @@ function App() {
                 <Plus />
                 Добавить товар
               </button>
-              {s.products.map((p) => (
+              <label>Товары · {managed.length}<input placeholder="Найти товар или артикул" value={adminSearch} onChange={e => findProduct(e.target.value)} /></label>
+              {managed.slice(0, adminLimit).map((p) => (
                 <Row
                   key={p.id}
                   icon={Pencil}
@@ -1202,6 +1189,7 @@ function App() {
                   <Money value={p.price} />
                 </Row>
               ))}
+              {managed.length > adminLimit && <button className="secondary" onClick={() => showAdmin(adminLimit+30)}>Показать ещё · {managed.length-adminLimit}</button>}
             </>
           )}
           {modal === "ticket" &&
@@ -1349,6 +1337,7 @@ function App() {
           {modal === "edit" && s.admin && (
             <>
               <Art kind={item.kind} />
+              {item.imported && <small>После сохранения эта карточка перейдёт на ручное управление.</small>}
               <label>
                 Название
                 <input

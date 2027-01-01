@@ -12,8 +12,11 @@ export const categories = [
 const init = window.Telegram?.WebApp?.initData;
 export const website = !init;
 let account;
+let storefront;
 
 export async function request(action, data = {}) {
+  const cached = action === "state" && storefront;
+  if (cached) data = { ...data, catalogVersion: cached.version };
   const attempts = action === "state" ? 2 : 1;
   let r;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
@@ -46,6 +49,12 @@ export async function request(action, data = {}) {
     throw Error("Нет связи с магазином");
   const result = await r.json();
   if (!r.ok) throw Error(result.error || "Ошибка сервера");
+  if (result.catalogVersion && !result.admin) {
+    if (result.products === null && cached?.version === result.catalogVersion) {
+      result.products = cached.products;
+    }
+    storefront = { version: result.catalogVersion, products: result.products };
+  }
   if (website && action === "state") {
     if (account && account !== result.id) {
       location.reload();

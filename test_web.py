@@ -61,6 +61,11 @@ class BrowserShop(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("unpublished", str(state))
         self.assertNotIn("private text", str(state))
         self.assertEqual(len(state["products"]), 1)
+        known = {"catalogVersion": state["catalogVersion"]}
+        self.assertIsNone((await self.call("state", known))["products"])
+        with self.shop.db:
+            self.shop.db.execute("UPDATE products SET version=version+1 WHERE active=1")
+        self.assertEqual(len((await self.call("state", known))["products"]), 1)
         for action in ("buy", "ticket", "topup", "steamQuote", "foxCheck"):
             await self.call(action, status=401)
         await self.call("begin", status=403, origin="https://other.example.org")

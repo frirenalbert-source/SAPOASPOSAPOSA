@@ -3,6 +3,7 @@ import json
 import secrets
 import sqlite3
 import time
+from decimal import Decimal, ROUND_HALF_UP
 
 
 class Invalid(Exception):
@@ -43,6 +44,8 @@ def connect(path):
     CREATE TABLE IF NOT EXISTS codes(code TEXT PRIMARY KEY, amount INTEGER, remaining INTEGER, active INTEGER DEFAULT 1);
     CREATE TABLE IF NOT EXISTS used(code TEXT, uid INTEGER, PRIMARY KEY(code,uid));
     CREATE TABLE IF NOT EXISTS tickets(id INTEGER PRIMARY KEY, uid INTEGER, msg TEXT, time INTEGER, reply TEXT DEFAULT '');
+    CREATE TABLE IF NOT EXISTS import_settings(id INTEGER PRIMARY KEY CHECK(id=1), config TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS manual_costs(number INTEGER PRIMARY KEY REFERENCES orders(number), kopecks INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS steam_settings(
         id INTEGER PRIMARY KEY CHECK(id=1), markup TEXT NOT NULL, enabled INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS orders_uid ON orders(uid,number);
@@ -60,8 +63,11 @@ def connect(path):
     CREATE UNIQUE INDEX IF NOT EXISTS stock_request ON orders(request) WHERE uid IS NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS stock_pending ON orders(item) WHERE uid IS NULL AND status='pending';
     """)
-    if "fox" not in {r[1] for r in db.execute("PRAGMA table_info(products)")}:
-        db.execute("ALTER TABLE products ADD COLUMN fox TEXT")
+    columns = {r[1] for r in db.execute("PRAGMA table_info(products)")}
+    for column in ("fox", "imported"):
+        if column not in columns:
+            db.execute(f"ALTER TABLE products ADD COLUMN {column} TEXT")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS managed_sku ON products(supplier) WHERE imported IS NOT NULL")
     return db
 
 
@@ -80,12 +86,10 @@ class Shop:
     def one(self, query, *args):
         return self.db.execute(query,args).fetchone()
 
-    def register(self, uid, name, ref=None):
+    def register(self, uid, name):
         with self.db:
-            if not ref or ref==uid or not self.one("SELECT 1 FROM users WHERE id=?",ref):
-                ref=None
-            self.db.execute("""INSERT INTO users(id,name,ref) VALUES(?,?,?)
-                ON CONFLICT(id) DO UPDATE SET name=excluded.name""",(uid,name,ref))
+            self.db.execute("""INSERT INTO users(id,name) VALUES(?,?)
+                ON CONFLICT(id) DO UPDATE SET name=excluded.name""",(uid,name))
 
     def credit(self, uid, amount, label):
         require(self.db.execute("UPDATE users SET balance=balance+? WHERE id=? AND balance+?>=0",
@@ -133,10 +137,62 @@ class Shop:
             self.db.execute("INSERT INTO fox_jobs(number,config,note,idem,created) VALUES(?,?,'{}',?,?)",
                 (n,json.dumps(config),"stock-"+secrets.token_hex(16),now()))
 
-    def reward(self,uid,price):
-        ref=self.one("SELECT ref FROM users WHERE id=?",uid)[0]
-        if ref and price//20:
-            self.credit(ref,price//20,"Бонус за приглашение")
+    def profit(self, uid, days):
+        require(self.is_admin(uid), "Доступ закрыт")
+        require(type(days) is int and days in (1, 7, 30, 0))
+        # Moscow calendar dates. Allocate stock costs only when the codes sell.
+        day, offset = 86400000, 10800000
+        start = ((now()+offset)//day-days+1)*day-offset if days else 0
+        rows = self.rows("""SELECT o.number,o.title,o.price,o.status,j.config,m.kopecks
+            FROM orders o LEFT JOIN fox_jobs j USING(number) LEFT JOIN manual_costs m USING(number)
+            WHERE o.uid IS NOT NULL AND o.time>=? ORDER BY o.number DESC""", start)
+        stock = {}
+        for r in self.db.execute("""SELECT i.sold,j.config,count(*) AS used FROM inventory i
+                JOIN orders o ON o.number=i.sold JOIN fox_jobs j ON j.number=i.source
+                WHERE o.time>=? GROUP BY i.sold,i.source""", (start,)):
+            stock.setdefault(r["sold"], []).append((json.loads(r["config"]),r["used"]))
+        report = dict(sales=0, cost=0, done=0, pending=0, refunds=0, refunded=0,
+                      unpriced=0, missing=[], providers={})
+        for row in rows:
+            amount = row["price"] * 120
+            if row["status"] == "cancelled":
+                report["refunds"] += 1
+                report["refunded"] += amount
+                continue
+            if row["status"] != "done":
+                report["pending"] += 1
+                continue
+            report["done"] += 1
+            report["sales"] += amount
+            n = row["number"]
+            parts = [(json.loads(row["config"]),None)] if row["config"] else stock.get(n, [])
+            sources = {c.get("provider","FoxReload") for c,_ in parts}
+            label = " + ".join(sorted(sources)) or "Вручную"
+            cost = row["kopecks"]
+            if parts and all(c.get("currency") == "rub" and c.get("total") for c,_ in parts):
+                total = sum(Decimal(c["total"]) * (Decimal(used)/c["qty"] if used else 1)
+                            for c,used in parts)
+                cost = int((total*100).to_integral_value(rounding=ROUND_HALF_UP))
+            else:
+                report["missing"].append(dict(number=n,title=row["title"],amount=amount,cost=cost))
+            if cost is None:
+                report["unpriced"] += amount
+                continue
+            report["cost"] += cost
+            group = report["providers"].setdefault(label, dict(done=0, profit=0))
+            group["done"] += 1
+            group["profit"] += amount - cost
+        report["profit"] = report["sales"] - report["unpriced"] - report["cost"]
+        return report
+
+    def save_cost(self, uid, p):
+        require(self.is_admin(uid), "Доступ закрыт")
+        n = number(p.get("number"))
+        cost = text(p.get("cost"), 14).replace(",", ".")
+        require(re.fullmatch(r"[0-9]{1,10}(?:[.][0-9]{1,2})?", cost), "Проверь сумму в рублях")
+        require(self.one("SELECT 1 FROM orders WHERE uid IS NOT NULL AND number=? AND status='done'", n))
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO manual_costs VALUES(?,?)",(n,int(Decimal(cost)*100)))
 
     def steam_settings(self):
         row = self.one("SELECT markup,enabled FROM steam_settings WHERE id=1")
@@ -164,6 +220,8 @@ class Shop:
                 info=json.loads(product["fox"])
                 product["fox"]=info if admin else {"fields":info["fields"],"deliveryType":info["deliveryType"]}
                 if admin:
+                    if product["imported"]:
+                        continue
                     product["available"]=self.available(product["id"])
                     job=self.stock_job(product["id"])
                     if job:
@@ -172,10 +230,10 @@ class Shop:
                         product["restock"]=dict(status,provider=cfg.get("provider","FoxReload"),qty=cfg["qty"],total=cfg["total"],currency=cfg["currency"])
         return products
 
-    def state(self, uid, *, customer_only=False):
+    def state(self, uid, *, customer_only=False, reuse_catalog=False):
         admin=not customer_only and self.is_admin(uid)
         user=dict(self.one("SELECT id,name,balance FROM users WHERE id=?",uid))
-        state=dict(**user,admin=admin,products=self.catalog(admin=admin),
+        state=dict(**user,admin=admin,products=None if reuse_catalog else self.catalog(admin=admin),
             favorites=[r[0] for r in self.db.execute("SELECT id FROM favorites WHERE uid=?",(uid,))],
             orders=self.rows("SELECT number,title,desc,kind,price,time,status,recipient,delivery FROM orders WHERE uid=? ORDER BY number DESC",uid),
             payments=self.rows("SELECT amount,label,time FROM ledger WHERE uid=? AND amount>0 ORDER BY id DESC",uid),
@@ -188,7 +246,7 @@ class Shop:
                 inbox=self.rows("SELECT * FROM tickets ORDER BY reply='' DESC,id DESC"),
                 codes=self.rows("SELECT * FROM codes ORDER BY rowid DESC"),
                 stats=dict(users=self.one("SELECT count(*) FROM users")[0],
-                sales=self.one("SELECT coalesce(sum(price),0) FROM orders WHERE status='done'")[0]))
+                sales=self.one("SELECT coalesce(sum(price),0) FROM orders WHERE uid IS NOT NULL AND status='done'")[0]))
         return state
 
     def action(self, uid, action, p, *, automatic=False):
@@ -203,7 +261,7 @@ class Shop:
                 if not sql("DELETE FROM favorites WHERE uid=? AND id=?",(uid,i)).rowcount:
                     sql("INSERT INTO favorites VALUES(?,?)",(uid,i))
             elif action=='save':
-                require(p.get('kind') in ('telegram','premium','steam','stars','roblox','spotify','apple','ps','discord','netflix'))
+                require(p.get('kind') in ('telegram','premium','steam','stars','roblox','spotify','apple','ps','xbox','discord','netflix'))
                 require(p.get('active') in (0,1))
                 args=(text(p.get('title'),50),text(p.get('desc'),80),number(p.get('cat'),1,4),
                     p['kind'],number(p.get('price')),int(p['active']),text(p.get('supplier',''),128,False),
@@ -215,7 +273,7 @@ class Shop:
                         cfg=p.get("fox") or {}
                         require(all(old[k]==cfg.get(k) for k in ("supplier","qty","deliveryType","fields")),
                             "Нельзя менять состав товара, пока есть запас или закупка")
-                    require(sql("""UPDATE products SET title=?,desc=?,cat=?,kind=?,price=?,active=?,supplier=?,fox=?,
+                    require(sql("""UPDATE products SET title=?,desc=?,cat=?,kind=?,price=?,active=?,supplier=?,fox=?,imported=NULL,
                         version=version+1 WHERE id=? AND version=?""",(*args,number(p['id']),number(p.get('version')))).rowcount,
                         "Товар изменился. Обнови каталог")
                 else:
@@ -243,7 +301,6 @@ class Shop:
                         if len(codes)==cfg["qty"]:
                             sql("UPDATE orders SET status='done',delivery=? WHERE number=?",("\n".join(c["code"] for c in codes),n))
                             self.db.executemany("UPDATE inventory SET sold=? WHERE id=?",[(n,c["id"]) for c in codes])
-                            self.reward(uid,item["price"])
                             return
                         require(p.get("_quoted"),"Склад изменился. Повтори покупку")
                     # prepare() discards client input and supplies the live winning quote.
@@ -275,8 +332,6 @@ class Shop:
                 sql("UPDATE orders SET status=?,delivery=? WHERE number=?",(status,delivery,n))
                 if status=='cancelled':
                     self.credit(order['uid'],order['price'],f"Возврат за заказ №{n}")
-                else:
-                    self.reward(order['uid'],order['price'])
             elif action in ('code','redeem','disable'):
                 code=text(p.get('code'),20).upper()
                 require(re.fullmatch('[A-Z0-9]{3,20}',code),"Проверь код")

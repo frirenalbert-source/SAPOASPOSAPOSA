@@ -20,6 +20,7 @@ import aiohttp
 import fox
 import fazer
 import steam
+from autocatalog import Importer
 from web_login import BrowserLogin, same_origin
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -77,8 +78,15 @@ def routes(shop, runtime):
         return dict(steamEnabled=bool(shop.steam_settings()["enabled"] and fox.key()),
                     steamLimits=steam.LIMITS, botName=runtime.get("name"))
 
-    async def catalog(request):
-        return web.json_response(dict(**storefront(), guest=True, products=shop.catalog(),
+    def catalog_version():
+        # Every insert and every edit (including stock visibility) advances this sum.
+        versions = shop.one("SELECT coalesce(sum(version),0) FROM products")[0]
+        return f"{runtime.get('instance', '')}-{versions}"
+
+    async def catalog(request, known=None):
+        version = catalog_version()
+        products = None if known == version else shop.catalog()
+        return web.json_response(dict(**storefront(), guest=True, products=products, catalogVersion=version,
                                       favorites=[], orders=[], tickets=[], payments=[]),
                                  headers={"Cache-Control":"no-store"})
 
@@ -119,7 +127,7 @@ def routes(shop, runtime):
                     return response
                 if not u:
                     if action == "state":
-                        return await catalog(request)
+                        return await catalog(request, p.get("catalogVersion"))
                     return answer({"error":"Войди через Telegram"},401)
                 require(action in {"state","favorite","buy","topup","ticket","redeem","steamQuote","steamBuy"},
                         "Доступ закрыт")
@@ -127,7 +135,14 @@ def routes(shop, runtime):
                     require(data.get("account") == u.id, "Аккаунт изменился. Обнови страницу")
             else:
                 shop.register(u.id,u.first_name)
-            if action!="state":
+            if action == "profit":
+                return answer(shop.profit(u.id, p.get("days")))
+            if action == "saveCost":
+                shop.save_cost(u.id, p)
+                return answer({"ok": True})
+            if action == "imports":
+                runtime["imports"].configure(u.id, p)
+            elif action!="state":
                 if action.startswith("fox") or action in ("save","buy"):
                     result=await runtime["fox"].prepare(shop,u.id,action,p)
                     if result is not None:
@@ -152,13 +167,18 @@ def routes(shop, runtime):
                     except Exception:
                         return answer({"error":"Не удалось создать счёт Telegram"},502)
                     return answer({"invoice":url,"payload":payload})
-            state=shop.state(u.id, customer_only=browser)
+            # Admin listings include live stock and job progress, so always refresh them.
+            version = catalog_version() if browser or not shop.is_admin(u.id) else None
+            reuse = version and action == "state" and p.get("catalogVersion") == version
+            state=shop.state(u.id, customer_only=browser, reuse_catalog=reuse)
+            state["catalogVersion"] = version
             state.update(storefront())
             if state["admin"]:
                 state["steamSettings"] = shop.steam_settings()
                 state["foxConfigured"]=bool(fox.key())
                 state["fazerConfigured"]=bool(fazer.key())
-            state["invite"]="https://t.me/"+runtime["name"]+"?start=r"+str(u.id)
+                if "imports" in runtime:
+                    state["imports"] = runtime["imports"].state()
             if action=="state" and isinstance(p.get("payload"),str):
                 state["received"]=bool(shop.one("SELECT 1 FROM invoices WHERE uid=? AND payload=? AND charge IS NOT NULL",u.id,p["payload"]))
             return answer(state)
@@ -250,8 +270,7 @@ async def telegram(shop,runtime):
                            "Введи его на сайте в течение 5 минут. Никому не передавай код. "
                            "Если ты не запрашивал вход, проигнорируй сообщение.", parse_mode="HTML")
             return
-        ref=re.fullmatch(r"/start r([1-9][0-9]{0,15})",m.text or "")
-        shop.register(m.from_user.id,m.from_user.first_name,int(ref[1]) if ref else None)
+        shop.register(m.from_user.id,m.from_user.first_name)
         url=runtime.get("url")
         if not url:
             await m.answer("Витрина подключается. Повтори /start через минуту.")
@@ -320,7 +339,9 @@ async def workers(app):
     runtime["steam"]=steam.Steam(runtime["fox"])
     cards = fazer.Fazer(client)
     runtime["fox"].register("FazerCards", cards, {})
+    runtime["imports"] = Importer(shop, runtime["fox"], cards)
     tasks=[asyncio.create_task(cards.probe()),
+           asyncio.create_task(supervise("catalog", runtime["imports"].worker)),
            asyncio.create_task(supervise("bot",telegram,shop,runtime)),
            asyncio.create_task(supervise("orders",fox.worker,shop,runtime["fox"],runtime)),
            asyncio.create_task(supervise("key check",check_fox,runtime["fox"]))]
