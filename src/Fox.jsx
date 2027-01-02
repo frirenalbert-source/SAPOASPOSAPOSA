@@ -1,10 +1,10 @@
 import React, { useState } from "react";
 import { Search, RefreshCw, CheckCircle2 } from "lucide-react";
-import { request } from "./store";
+import { request, rubles } from "./store";
 
-export function FoxPicker({ configured, select }) {
+export function FoxPicker({ configured, select, usdOnly = false }) {
   const [query, change] = useState(""),
-    [currency, choose] = useState("rub");
+    [currency, choose] = useState(usdOnly ? "usd" : "rub");
   const [results, show] = useState([]),
     [status, tell] = useState(""),
     [busy, setBusy] = useState(false);
@@ -51,7 +51,7 @@ export function FoxPicker({ configured, select }) {
       <label>
         Валюта закупки
         <select
-          disabled={busy}
+          disabled={busy || usdOnly}
           value={currency}
           onChange={(e) => {
             choose(e.target.value);
@@ -103,9 +103,127 @@ export function FoxPicker({ configured, select }) {
   );
 }
 
-export function Pricing({ item, pick, toast }) {
+export function FazerPicker({ configured, select }) {
+  const [line, setLine] = useState("giftcards");
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState({});
+  const [rows, setRows] = useState(null);
+  const [status, tell] = useState("");
+  const [busy, wait] = useState(false);
+
+  function reset() {
+    setPage({});
+    setRows(null);
+    tell("");
+  }
+
+  async function load(params) {
+    wait(true);
+    tell("Запрашиваем FazerCards…");
+    try {
+      if (!params) {
+        await request("foxFazerCheck");
+        tell("Доступ к каталогу подтверждён");
+        return;
+      }
+      const result = await request("foxFazerSearch", { line, query: query.trim(), ...params });
+      if (params.category) {
+        setRows(result.products);
+        tell(result.products.length ? "Выбери товар" : "Нет доступных предложений");
+      } else {
+        setPage(result);
+        setRows(null);
+        tell(result.categories.length ? "Выбери категорию" : "Совпадений на этой странице нет");
+      }
+    } catch (e) {
+      tell(e.message);
+    } finally {
+      wait(false);
+    }
+  }
+
+  return (
+    <>
+      <div className="fox-panel">
+        <b>{configured ? "Ключ на сервере" : "Ожидаем fazercards-key.txt"}</b>
+        <button disabled={busy} onClick={() => load()}>
+          <RefreshCw size={16} /> Проверить подключение
+        </button>
+      </div>
+      <label>
+        Раздел каталога
+        <select value={line} disabled={busy} onChange={(e) => { setLine(e.target.value); reset(); }}>
+          <option value="giftcards">Подарочные карты</option>
+          <option value="topups">Игровые пополнения</option>
+          <option value="gamekeys">Ключи игр</option>
+        </select>
+      </label>
+      <label>
+        Игра, бренд или ID категории
+        <input value={query} disabled={busy} placeholder="Roblox, Steam, PUBG…"
+          onChange={(e) => { setQuery(e.target.value); reset(); }}
+          onKeyDown={(e) => { if (e.key === "Enter" && query.trim() && !busy) load({}); }} />
+      </label>
+      <button className="primary" disabled={busy || !query.trim()} onClick={() => load({})}>
+        <Search size={18} /> Найти товары
+      </button>
+      <small role="status">{status}</small>
+      {rows ? (
+        <>
+          <button disabled={busy} onClick={() => { setRows(null); tell("Выбери категорию"); }}>
+            К списку категорий
+          </button>
+          {rows.map((r) => (
+            <button key={r.supplier} className="fox-result" disabled={busy} onClick={() => select(r)}>
+              <b>{r.name}</b>
+              <small>{r.label} · {r.deliveryType === "code" ? "В наличии " + r.stock : "По ID"}</small>
+              <strong>{r.unit} USD</strong>
+            </button>
+          ))}
+        </>
+      ) : (
+        <>
+          {page.categories?.map((row) => (
+            <button key={row.id} className="fox-result" disabled={busy}
+              onClick={() => load({ category: row.id })}>
+              <b>{row.name}</b>
+              {row.note && <small>{row.note}</small>}
+            </button>
+          ))}
+          {page.cursor && <button disabled={busy} onClick={() => load({ cursor: page.cursor })}>
+            Искать дальше
+          </button>}
+        </>
+      )}
+    </>
+  );
+}
+
+function Offers({ quote }) {
+  const offers = quote.offers || [{ provider: "FoxReload", total: quote.total }];
+  return (
+    <div className="offers">
+      <small>{offers.length > 1 ? "Предложения за весь заказ" : "Закупка"}</small>
+      {offers.map(({ provider, total, fazerTotal }, index) => (
+        <div key={provider} className="line">
+          <span>{provider}{!index && offers.length > 1 && " · Выбрано"}</span>
+          <div>
+            <b>{total} {quote.currency.toUpperCase()}</b>
+            {fazerTotal && (quote.currency !== "usd" || fazerTotal !== total) &&
+              <small>Спишется {fazerTotal} USD</small>}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+export function Pricing({ item, pick, toast, link }) {
   const [busy, wait] = useState(false);
   const f = item.fox;
+  const primaryFazer = f.supplier.startsWith("fz|");
+  const other = primaryFazer ? "FoxReload" : "FazerCards";
+  const linked = primaryFazer ? f.foxSku : f.fazerSku;
   function update(k, v) {
     pick({ ...item, fox: { ...f, [k]: v, total: null }, price: 0 });
   }
@@ -123,10 +241,37 @@ export function Pricing({ item, pick, toast }) {
   const currency = f.currency.toUpperCase();
   return (
     <div className="fox-panel">
-      <b>Автовыдача FoxReload</b>
-      <small>{f.supplier}</small>
+      <b>Автоматическая закупка</b>
+      <small>{primaryFazer ? "FazerCards" : "FoxReload"} · {f.supplier}</small>
+      {f.deliveryType !== "esim" && (
+        <>
+          {linked && <small>{other} · {linked}</small>}
+          <button disabled={busy} onClick={() => link(primaryFazer ? "linkFox" : "linkFazer")}>
+            {linked ? "Заменить товар" : "Сравнить цены"} · {other}
+          </button>
+          {linked && <button disabled={busy}
+            onClick={() => update(primaryFazer ? "foxSku" : "fazerSku", "")}>
+            Отключить {other}
+          </button>}
+          <small>Сверь регион, номинал, издание и способ выдачи перед привязкой.</small>
+        </>
+      )}
+      {(primaryFazer || f.fazerSku) && (
+        <>
+          {currency === "RUB" && <label>
+            Курс закупки · ₽ за 1 USD
+            <input disabled={busy} inputMode="decimal" placeholder="Укажи свой курс"
+              value={f.usdRub ?? ""} onChange={(e) => update("usdRub", e.target.value)} />
+          </label>}
+          <label>
+            Комиссия пополнения FazerCards, %
+            <input disabled={busy} inputMode="decimal" value={f.fazerFee ?? "0"}
+              onChange={(e) => update("fazerFee", e.target.value)} />
+          </label>
+        </>
+      )}
       <small>
-        Цена за единицу · {f.unit} {currency}
+        Средняя цена за единицу · {f.unit} {currency}
       </small>
       <label>
         Количество за одну покупку
@@ -167,10 +312,11 @@ export function Pricing({ item, pick, toast }) {
       </button>
       {f.total && (
         <>
-          <small>
-            Закупка · {f.total} {currency}
-          </small>
-          <b className="money">Продажа · {item.price} ⭐</b>
+          <Offers quote={f} />
+          {linked && f.offers?.length === 1 && <small role="status">
+            Второе предложение недоступно. Проверь остаток, количество и поля получателя.
+          </small>}
+          <b className="money">Продажа · {rubles(item.price)}</b>
         </>
       )}
       {f.deliveryType === "code" && !f.fields.length && (
@@ -190,8 +336,8 @@ export function Pricing({ item, pick, toast }) {
       )}
       <small>
         {f.mode === "stock"
-          ? "Готовые коды выдаются сразу. Если их не хватит, магазин закупит заказ в FoxReload. Для пополнения склада сохрани и открой карточку снова."
-          : "Магазин закупит товар с баланса FoxReload только после оплаты покупателем. Сохранение карточки бесплатно."}
+          ? "Готовые коды выдаются сразу. Если их не хватит, магазин выберет самое дешёвое доступное предложение. Для пополнения склада сохрани и открой карточку снова."
+          : "После оплаты покупателем магазин выберет самое дешёвое доступное предложение. Сохранение карточки бесплатно."}
       </small>
     </div>
   );
@@ -240,7 +386,7 @@ export function Stock({ product, run, toast }) {
       {last && (
         <>
           <small>
-            Закупка №{last.number} · {last.qty} шт. · {last.total}{" "}
+            Закупка №{last.number} · {last.provider} · {last.qty} шт. · {last.total}{" "}
             {last.currency.toUpperCase()} ·{" "}
             {
               {
@@ -292,9 +438,10 @@ export function Stock({ product, run, toast }) {
               </button>
             ) : (
               <>
+                <Offers quote={quote} />
                 <small>
                   {product.title} · {quote.qty} шт. Коды поступят на склад.
-                  Деньги спишутся с баланса FoxReload сразу после подтверждения.
+                  Деньги спишутся с баланса {quote.provider} после подтверждения.
                 </small>
                 <button className="primary" disabled={busy} onClick={confirm}>
                   {busy

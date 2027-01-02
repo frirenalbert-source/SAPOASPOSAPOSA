@@ -9,7 +9,7 @@ import {
   siRoblox,
   siTelegram,
 } from "simple-icons";
-import { Sparkle } from "lucide-react";
+import { Sparkle, Gamepad2 } from "lucide-react";
 export const styles = {
   premium: ["#4822d3", "#bc6efa", null, "Premium"],
   roblox: ["#181b23", "#77819a", siRoblox, "Roblox"],
@@ -17,6 +17,7 @@ export const styles = {
   stars: ["#0054d6", "#28ceff", null, "Stars"],
   discord: ["#332cbb", "#869bff", siDiscord, "Discord"],
   spotify: ["#02552d", "#1bdb7e", siSpotify, "Spotify"],
+  xbox: ["#07572c", "#48b553", null, "Xbox"],
   ps: ["#0032bd", "#3987ff", siPlaystation, "PlayStation"],
   netflix: ["#580013", "#f72a32", siNetflix, "Netflix"],
   apple: ["#39234e", "#e489b9", siApple, "Apple"],
@@ -104,7 +105,7 @@ export function Art({ kind }) {
           fill="currentColor"
         />
       ))}
-      {icon ? (
+      {kind === "xbox" ? <Gamepad2 className="brand" /> : icon ? (
         <svg viewBox="0 0 24 24" className="brand">
           <path fill="currentColor" d={icon.path} />
         </svg>

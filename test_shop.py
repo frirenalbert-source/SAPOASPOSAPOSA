@@ -8,7 +8,9 @@ class ShopTests(unittest.TestCase):
         self.s=Shop(':memory:',1)
         self.addCleanup(self.s.db.close)
         self.s.register(1,'owner')
-        self.s.register(2,'user',1)
+        self.s.register(2,'user')
+        with self.s.db:
+            self.s.db.execute('UPDATE users SET ref=1 WHERE id=2')
         self.product=dict(title='Item',desc='Card',cat=4,price=100,kind='steam',active=True)
         self.s.action(1,'save',self.product)
 
@@ -54,8 +56,16 @@ class ShopTests(unittest.TestCase):
         s.action(2,'buy',dict(p,request='again'))
         s.action(1,'resolve',dict(number=2,status='done',delivery='card'))
         self.assertEqual(s.state(2)['balance'],0)
-        self.assertEqual(s.state(1)['balance'],5)
+        self.assertEqual(s.state(1)['balance'],0)
         self.assertEqual(s.state(2)['orders'][0]['delivery'],'card')
+        report = s.profit(1, 1)
+        self.assertEqual((report["sales"], report["refunded"], report["unpriced"]), (12000,12000,12000))
+        self.assertEqual(report["profit"], 0)
+        self.assertRaises(Invalid, s.profit, 2, 1)
+        cost = dict(number=2, cost="108,20")
+        self.assertRaises(Invalid, s.save_cost, 2, cost)
+        s.save_cost(1, cost)
+        self.assertEqual(s.profit(1, 30)["profit"], 1180)
 
     def test_promo(self):
         s=self.s
@@ -66,6 +76,48 @@ class ShopTests(unittest.TestCase):
         self.assertEqual(s.state(1)['codes'][0]['remaining'],1)
         s.action(1,'disable',dict(code='TWINEE'))
         self.assertRaises(Invalid,s.action,1,'redeem',dict(code='TWINEE'))
+
+
+class AdminTests(unittest.IsolatedAsyncioTestCase):
+    def test_config(self):
+        from app import load_admins
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "admins.json"
+            self.assertEqual(load_admins(path), [])
+            path.write_text("[8000000001]", encoding="utf-8-sig")
+            self.assertEqual(load_admins(path), [8000000001])
+            for bad in ("{}", "[true]", "[1.0]", "[2, -1]", '["3"]', "[", "[0]"):
+                path.write_text(bad, encoding="utf8")
+                with self.assertLogs("twine", level="ERROR"):
+                    self.assertEqual(load_admins(path), [])
+
+    async def test_admin_permissions(self):
+        from test_fox import FakeFox
+        from unittest.mock import AsyncMock
+        admin = 8000000001
+        shop = Shop(":memory:", 1, [admin])
+        self.addCleanup(shop.db.close)
+        for uid in (1, admin, 2):
+            shop.register(uid, "test")
+        self.assertEqual(shop.owner, 1)
+        self.assertTrue(shop.state(1)["admin"])
+        self.assertTrue(shop.state(admin)["admin"])
+        self.assertFalse(shop.state(2)["admin"])
+        self.assertNotIn("allOrders", shop.state(2))
+        shop.action(2, "ticket", {"msg": "test"})
+        shop.action(admin, "reply", {"id": 1, "reply": "ok"})
+        self.assertEqual(shop.state(2)["tickets"][0]["reply"], "ok")
+        shop.action(admin, "code", {"code": "TEST", "amount": 100, "limit": 1})
+        self.assertEqual(shop.state(1)["codes"][0]["code"], "TEST")
+        api = FakeFox()
+        api.register("FazerCards", AsyncMock(), {})
+        await api.prepare(shop, admin, "foxCheck", {})
+        await api.prepare(shop, admin, "foxFazerCheck", {})
+        for op in ("foxCheck", "foxFazerCheck", "foxFazerSearch", "foxStockBuy", "save"):
+            with self.assertRaises(Invalid):
+                await api.prepare(shop, 2, op, {"admin": True, "uid": admin})
 
 
 class TelegramMenuTests(unittest.IsolatedAsyncioTestCase):

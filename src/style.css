@@ -28,6 +28,11 @@
   box-shadow: 0 14px 34px #3156e966;
 }
 .app {
+  /* The device status bar and Telegram controls occupy separate rows. */
+  --system-top: max(env(safe-area-inset-top, 0px), var(--tg-safe-area-inset-top, 0px), var(--device-top, 0px));
+  --telegram-top: max(var(--tg-content-safe-area-inset-top, 0px), var(--controls-top, 0px));
+  --safe-top: calc(var(--system-top) + var(--telegram-top));
+  --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px), var(--tg-content-safe-area-inset-bottom, 0px));
   --bg: #0c0e14;
   --panel: #171a23;
   --soft: #222633;
@@ -148,9 +153,15 @@ small {
   width: min(1120px, 91%);
   margin: auto;
 }
+.loading {
+  padding-top: var(--safe-top);
+}
+.mobile-title {
+  display: none;
+}
 header {
   border-bottom: 1px solid var(--line);
-  padding-top: env(safe-area-inset-top);
+  padding-top: var(--safe-top);
 }
 .bar,
 nav,
@@ -189,10 +200,6 @@ footer,
   gap: 9px;
   white-space: nowrap;
 }
-nav {
-  gap: 7px;
-}
-nav button,
 .cats button {
   height: 41px;
   padding: 0 16px;
@@ -200,16 +207,6 @@ nav button,
   font-weight: 700;
   font-size: 14px;
   white-space: nowrap;
-}
-nav button {
-  color: var(--muted);
-}
-nav button[aria-current] {
-  background: var(--tint);
-  color: var(--link);
-}
-nav button:last-child {
-  display: none;
 }
 .actions,
 .tools {
@@ -220,8 +217,7 @@ nav button:last-child {
 .balance,
 .search,
 .cats button,
-.quick button,
-.ref {
+.quick button {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 13px;
@@ -532,7 +528,6 @@ footer {
   }
   .row:hover,
   .icon:hover,
-  nav button:not([aria-current]):hover,
   .cats button[aria-pressed="false"]:hover,
   .quick button[aria-pressed="false"]:hover {
     background: var(--soft);
@@ -628,7 +623,8 @@ dialog {
   width: min(440px, 94%);
   max-width: 100%;
   border-radius: 24px;
-  max-height: 88dvh;
+  top: var(--safe-top);
+  max-height: min(88dvh, calc(100dvh - var(--safe-top) - 8px));
   overscroll-behavior: contain;
 }
 dialog::backdrop {
@@ -655,36 +651,17 @@ dialog::backdrop {
   background: var(--soft);
   border-radius: 50%;
 }
-.content .art,
-.gift {
+.content .art {
   border-radius: 16px;
   max-height: 170px;
   width: 100%;
-}
-.gift {
-  overflow: hidden;
-  background: #0748f7;
-  text-align: center;
-}
-.gift img {
-  height: 155px;
-  display: block;
-  margin: auto;
-  mask-image: linear-gradient(
-    90deg,
-    transparent,
-    black 8%,
-    black 92%,
-    transparent
-  );
 }
 .content .line,
 .content .row {
   padding: 9px 0 14px;
 }
 .content p,
-.content label,
-.ref {
+.content label {
   font-size: 14px;
 }
 .content label:not(.line) {
@@ -710,7 +687,6 @@ dialog::backdrop {
 label input:not([type="checkbox"]),
 select,
 textarea,
-.ref,
 .quick button {
   background: var(--bg);
   padding: 12px;
@@ -737,7 +713,7 @@ textarea {
 }
 .toast {
   position: fixed;
-  bottom: 15%;
+  bottom: max(15%, calc(96px + var(--safe-bottom)));
   left: 50%;
   transform: translateX(-50%);
   width: max-content;
@@ -756,13 +732,6 @@ textarea {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 15px;
   }
-  nav {
-    gap: 2px;
-  }
-  nav button {
-    padding: 0 10px;
-    font-size: 13px;
-  }
   .hero img {
     right: 4%;
   }
@@ -780,37 +749,6 @@ textarea {
   }
 }
 @media (max-width: 870px) {
-  nav {
-    position: fixed;
-    bottom: 0;
-    left: 0;
-    right: 0;
-    z-index: 5;
-    justify-content: space-around;
-    background: var(--panel);
-    border-top: 1px solid var(--line);
-    padding: 7px 0 calc(7px + env(safe-area-inset-bottom));
-  }
-  nav button,
-  nav button:last-child {
-    display: flex;
-    flex-direction: column;
-    font-size: 11px;
-    gap: 5px;
-    width: 24%;
-    height: 50px;
-    padding: 0;
-  }
-  nav button[aria-current] {
-    background: transparent;
-  }
-  nav button svg {
-    width: 21px;
-    height: 21px;
-  }
-  .app {
-    padding-bottom: calc(65px + env(safe-area-inset-bottom));
-  }
   .hero img {
     right: 1%;
   }
@@ -875,9 +813,6 @@ textarea {
   h2 {
     font-size: 24px;
   }
-  .bar {
-    height: 66px;
-  }
   .cats {
     gap: 8px;
     margin: 0 -4.5vw 16px;
@@ -892,19 +827,6 @@ textarea {
 @media (max-width: 520px) {
   .wrap {
     width: 92%;
-  }
-  .bar {
-    height: 62px;
-  }
-  .logo {
-    font-size: 18px;
-    gap: 5px;
-  }
-  .logo svg {
-    width: 30px;
-  }
-  .actions .avatar {
-    display: none;
   }
   .balance,
   .icon {
@@ -1025,7 +947,7 @@ textarea {
     border-radius: 23px 23px 0 0;
   }
   .content {
-    padding: 20px 19px calc(24px + env(safe-area-inset-bottom));
+    padding: 20px 19px calc(24px + var(--safe-bottom));
   }
   .panel {
     padding: 12px;
@@ -1052,9 +974,6 @@ textarea {
   }
   .info {
     padding: 10px 8px;
-  }
-  .logo {
-    font-size: 16px;
   }
   .info h3 {
     font-size: 12px;
@@ -1315,12 +1234,65 @@ dialog[open] {
     animation-duration: 0.01ms !important;
   }
 }
-@media (max-width: 870px) {
+@media (max-width: 870px), (pointer: coarse) and (orientation: landscape) {
+  .app {
+    --title-height: max(44px, var(--telegram-top));
+    --safe-top: calc(var(--system-top) + var(--title-height));
+  }
+  .app[data-fullscreen="true"] {
+    --title-height: max(54px, var(--telegram-top));
+  }
+  .mobile-title {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    height: var(--safe-top);
+    padding-top: var(--system-top);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    background: var(--bg);
+    font-size: clamp(14px, 4vw, 17px);
+    font-weight: 800;
+    letter-spacing: -0.035em;
+    user-select: none;
+  }
+  .mobile-title svg {
+    width: 23px;
+    height: 20px;
+  }
   header {
     position: relative;
+    padding-top: 0;
+    background: var(--bg);
   }
-  nav {
-    box-shadow: 0 -12px 35px #0000001f;
+  .logo {
+    display: none;
+  }
+  .bar {
+    height: 56px;
+  }
+  .bar .actions {
+    width: 100%;
+    gap: 8px;
+  }
+  .actions .balance {
+    order: -1;
+    margin-right: auto;
+  }
+  .actions .avatar {
+    height: 38px;
+    width: 38px;
+    font-size: 16px;
+  }
+  .app button, .app input, .app select, .app textarea {
+    scroll-margin-top: calc(var(--safe-top) + 8px);
+  }
+}
+@media (max-width: 350px) {
+  .mobile-title svg {
+    display: none;
   }
 }
 @media (min-width: 1180px) {
@@ -1330,10 +1302,6 @@ dialog[open] {
   }
   .bar {
     height: 82px;
-  }
-  nav button {
-    height: 46px;
-    padding-inline: 18px;
   }
   .hero {
     height: 272px;
@@ -1382,11 +1350,6 @@ dialog[open] {
   font-weight: 800;
   line-height: 1;
 }
-.share-actions {
-  display: grid;
-  grid-template-columns: 1.15fr 1fr;
-  gap: 9px;
-}
 .secondary {
   min-height: 50px;
   padding: 10px 15px;
@@ -1424,12 +1387,27 @@ dialog[open] {
   font-weight: 800;
 }
 
+.offers {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--bg);
+  font-size: 13px;
+}
+.offers .line:first-of-type {
+  color: var(--link);
+}
+.offers b {
+  white-space: nowrap;
+}
+
 /* Floating bottom navigation for every viewport */
 nav {
   position: fixed;
   left: 50%;
-  bottom: max(18px, env(safe-area-inset-bottom));
-  z-index: 20;
+  bottom: calc(18px + var(--safe-bottom));
+  z-index: 6;
   display: flex;
   gap: 5px;
   padding: 7px;
@@ -1440,8 +1418,7 @@ nav {
   backdrop-filter: blur(22px) saturate(1.45);
   transform: translateX(-50%);
 }
-nav button,
-nav button:last-child {
+nav button {
   display: inline-flex;
   position: relative;
   height: 48px;
@@ -1472,7 +1449,10 @@ nav button:not([aria-current]):hover {
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
-  margin-left: -2px;
+  position: absolute;
+  top: -4px;
+  right: -2px;
+  box-shadow: 0 0 0 2px var(--panel);
   border-radius: 999px;
   background: #ff456f;
   color: white;
@@ -1480,7 +1460,7 @@ nav button:not([aria-current]):hover {
   line-height: 1;
 }
 .app {
-  padding-bottom: 94px;
+  padding-bottom: calc(100px + var(--safe-bottom));
 }
 @media (max-width: 870px) {
   nav {
@@ -1489,12 +1469,11 @@ nav button:not([aria-current]):hover {
     bottom: 0;
     justify-content: space-around;
     gap: 3px;
-    padding: 7px 7px calc(7px + env(safe-area-inset-bottom));
+    padding: 7px 7px calc(7px + var(--safe-bottom));
     border-radius: 22px 22px 0 0;
     transform: none;
   }
-  nav button,
-  nav button:last-child {
+  nav button {
     flex: 1;
     min-width: 0;
     height: 50px;
@@ -1503,7 +1482,188 @@ nav button:not([aria-current]):hover {
     gap: 4px;
     font-size: 10px;
   }
+  nav button svg {
+    width: 21px;
+    height: 21px;
+  }
+  .nav-count {
+    top: 0;
+    right: auto;
+    left: calc(50% + 6px);
+    height: 16px;
+    min-width: 16px;
+    padding: 0 4px;
+    font-size: 9px;
+  }
   .app {
-    padding-bottom: calc(76px + env(safe-area-inset-bottom));
+    padding-bottom: calc(76px + var(--safe-bottom));
   }
 }
+.home-promos {
+  display: grid;
+  gap: 14px;
+}
+.steam-card {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  color: #fff;
+  text-align: left;
+  border-radius: 20px;
+  padding: 18px;
+  gap: 15px;
+  background: radial-gradient(ellipse at 90% 135%, #1188b9, transparent 70%),
+    linear-gradient(115deg, #10243d, #174678);
+  box-shadow: inset 0 0 0 1px #90deff30;
+}
+.steam-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: repeating-radial-gradient(ellipse 75% 175% at 115% 0%, transparent 0 8%, #a1eaff1f 8.3%, transparent 8.7%);
+  mask-image: linear-gradient(90deg, transparent 20%, black);
+}
+.steam-card > svg:first-child { width: 46px; }
+.steam-card strong { display: block; font-size: 19px; letter-spacing: -.03em; }
+.steam-card span span { color: #c3e8ff; font-size: 13px; }
+.steam-card > svg:last-child { margin-left: auto; transition: transform .18s; }
+.steam-card:hover > svg:last-child { transform: translateX(3px); }
+.steam-screen:not([hidden]), .steam-form, .steam-receipt {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.steam-receipt {
+  background: var(--tint);
+  border-radius: 16px;
+  padding: 18px 10px;
+  text-align: center;
+  justify-items: center;
+  gap: 5px;
+}
+.steam-receipt svg { color: var(--link); }
+.steam-receipt strong { font-size: 20px; }
+.steam-form p + .quick { margin-top: 8px; }
+.steam-form [role="alert"] { color: var(--link); }
+.content .quick button { padding: 11px 3px; white-space: nowrap; }
+@media (min-width: 1040px) {
+  .home-promos {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    gap: 18px;
+    margin-top: 28px;
+  }
+  .home-promos .hero { margin: 0; }
+  .home-promos .hero img { right: -2%; height: 95%; top: 2%; }
+  .home-promos .hero h1 { font-size: clamp(29px, 2.95vw, 44px); }
+  .home-promos .hero p { font-size: clamp(14px, 1.2vw, 17px); }
+  .steam-card {
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: space-between;
+    padding: 30px;
+    border-radius: 26px;
+  }
+  .steam-card > svg:first-child { width: 68px; }
+  .steam-card strong { font-size: clamp(23px, 2vw, 32px); }
+  .steam-card span span { font-size: 15px; }
+  .steam-card > svg:last-child {
+    position: absolute;
+    top: 28px;
+    right: 28px;
+    padding: 9px;
+    width: 44px;
+    height: 44px;
+    background: #ffffff19;
+    border-radius: 50%;
+  }
+}
+@media (max-width: 440px) {
+  .home-promos { gap: 11px; }
+  .steam-card { padding: 15px 13px; gap: 11px; border-radius: 17px; }
+  .steam-card > svg:first-child { width: 38px; }
+  .steam-card strong { font-size: 17px; }
+  .steam-card span span { font-size: 11px; }
+  .content .quick button { font-size: 13px; }
+}
+/* Standard browser header, without Telegram's overlay controls. */
+.website .mobile-title { display: none; }
+.website .logo { display: inline-flex; }
+.website .bar .actions { width: auto; }
+.website .web-signin { min-height: 42px; }
+.website footer a, .web-login a, .web-invoice {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  color: inherit;
+  text-decoration: none;
+}
+.web-login {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.web-login .secondary { color: var(--link); }
+.web-login input { letter-spacing: .3em; font-weight: 800; text-align: center; }
+.web-login [role="alert"] { color: var(--link); }
+.website .web-invoice { color: white; }
+.web-guide { margin-top: 30px; }
+.web-guide .panel {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  margin-top: 16px;
+  padding: 24px;
+  gap: 24px;
+}
+.web-guide strong { display: block; margin: 8px 0 4px; font-size: 17px; }
+.web-guide p { color: var(--muted); font-size: 14px; }
+.web-guide svg { color: var(--link); }
+@media (max-width: 380px) {
+  .website .hero button { font-size: 12px; padding: 0 8px; gap: 4px; }
+}
+@media (max-width: 870px), (pointer: coarse) and (orientation: landscape) {
+  .website { --safe-top: var(--system-top); }
+  .website header { padding-top: var(--safe-top); position: sticky; }
+  .website .bar { height: 66px; }
+  .website .web-signin { padding: 8px 14px; min-height: 38px; }
+  .website .logo { font-size: 17px; }
+  .website .logo svg { width: 30px; }
+}
+@media (max-width: 520px) {
+  .website .bar:has(.balance) .logo { font-size: 0; gap: 0; }
+  .website .bar:has(.balance) .actions { margin-left: auto; }
+  .website .bar .actions { gap: 6px; }
+  .website .web-signin { font-size: 14px; }
+  .website .bar .balance .money { font-size: 14px; }
+}
+
+.metric, .figures {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.metric { background: linear-gradient(125deg, var(--tint), var(--panel)); }
+.metric strong { font-size: 28px; letter-spacing: -.04em; }
+.figures div { display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.figures small { display: block; margin-top: 5px; }
+.figures [role=alert] { color: var(--link); margin-top: 8px; }
+.content .periods { gap: 4px; }
+.content .periods button { padding: 10px 4px; font-size: 12px; }
+.cost-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 9px; }
+.cost-form .secondary { min-height: 46px; }
+.brand-picker { display: flex; flex-wrap: wrap; gap: 7px; }
+.brand-picker button, .more-products {
+  background: var(--soft);
+  padding: 10px 14px;
+  border-radius: 12px;
+  font-weight: 700;
+}
+.brand-picker [aria-pressed=true] { background: var(--accent); color: white; }
+.more-products { margin: 20px auto; display: block; }
+.info, .cost-form label, .metric strong { overflow-wrap: anywhere; }
